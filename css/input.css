@@ -1,0 +1,203 @@
+/* Tailwind 원본. `npm run build:css` 로 css/app.css 를 만든다. (앱은 app.css만 사용) */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --header-h: calc(3.5rem + env(safe-area-inset-top, 0px));
+  }
+  /* hidden 속성은 항상 숨김 (display 유틸리티보다 우선) */
+  [hidden] {
+    display: none !important;
+  }
+  html {
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    scroll-padding-top: calc(var(--header-h) + 0.5rem);
+  }
+  body {
+    min-height: 100dvh;
+    overscroll-behavior-y: none;
+  }
+  button,
+  label {
+    touch-action: manipulation; /* 더블탭 확대 지연 없애기 */
+  }
+}
+
+@layer components {
+  .app-header {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .field-label {
+    @apply mb-1 block text-sm font-semibold text-slate-700;
+  }
+  /* 글자 크기 16px 이상: 아이폰에서 입력칸 탭 시 화면 확대 방지 */
+  .field {
+    @apply block h-12 w-full rounded-xl border border-slate-300 bg-white px-3 text-base text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-200;
+  }
+  .hint {
+    @apply mt-1 min-h-[1.25rem] text-sm leading-5 text-slate-500;
+  }
+  .hint[data-tone='ok'] {
+    @apply font-medium text-emerald-700;
+  }
+  .hint[data-tone='new'] {
+    @apply font-medium text-blue-700;
+  }
+  .hint[data-tone='warn'] {
+    @apply font-medium text-amber-700;
+  }
+  .hint[data-tone='error'],
+  #scanner-msg[data-tone='error'] {
+    @apply font-medium text-red-700;
+  }
+
+  .btn {
+    @apply inline-flex select-none items-center justify-center rounded-xl font-semibold transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-35 disabled:active:scale-100;
+  }
+  .btn-primary {
+    @apply btn h-12 bg-blue-600 px-4 text-white shadow-sm active:bg-blue-700;
+  }
+  .btn-secondary {
+    @apply btn h-11 border border-slate-200 bg-slate-100 px-3 text-slate-800 active:bg-slate-200;
+  }
+  .chip {
+    @apply btn h-11 border border-blue-100 bg-blue-50 text-sm text-blue-700;
+  }
+  .chip-active {
+    @apply border-blue-600 bg-blue-600 text-white;
+  }
+  .qty-btn {
+    @apply btn h-11 min-w-[2.75rem] border border-slate-200 bg-slate-100 px-2 text-base tabular-nums text-slate-800 active:bg-slate-200;
+  }
+  .icon-btn {
+    @apply btn h-10 w-10 rounded-full active:bg-white/10;
+  }
+
+  /* 자동완성 */
+  .suggestions {
+    @apply absolute left-0 right-0 top-full z-20 mt-1 max-h-72 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-lg;
+  }
+  .suggestion {
+    @apply cursor-pointer px-3 py-2.5 active:bg-slate-100;
+  }
+  .suggestion[aria-selected='true'] {
+    @apply bg-blue-50;
+  }
+  .sugg-hit {
+    @apply rounded-sm bg-yellow-200 px-0.5 text-inherit;
+  }
+
+  /* 카메라 */
+  .scanner-view {
+    @apply min-h-[12rem] overflow-hidden rounded-xl bg-black;
+  }
+  .scanner-view video {
+    @apply block w-full;
+  }
+  .scan-file-work {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  /* 재고 카드 */
+  .inv-section {
+    scroll-margin-top: calc(var(--header-h) + 0.25rem);
+  }
+  .section-head {
+    @apply sticky z-10 -mx-4 mb-2 flex items-center gap-2 bg-slate-100/95 px-4 py-2 text-sm font-bold backdrop-blur;
+    top: var(--header-h);
+  }
+  .inv-card {
+    @apply rounded-xl border-l-4 p-3 shadow-sm;
+  }
+  .badge {
+    @apply mt-0.5 inline-flex h-7 shrink-0 items-center rounded-lg px-2 text-sm font-bold tabular-nums;
+  }
+  .btn-remove {
+    @apply btn h-9 shrink-0 border border-slate-300 bg-white px-3 text-sm text-slate-700 active:bg-slate-100;
+  }
+  .qty-display {
+    @apply min-w-[3.5rem] text-center text-xl font-bold tabular-nums;
+  }
+  .summary-chip {
+    @apply btn h-8 rounded-full px-3 text-xs;
+  }
+
+  /* 빠른 스캔 버튼 */
+  .fab {
+    @apply btn fixed right-4 z-30 h-14 w-14 rounded-full bg-blue-600 text-white shadow-lg active:bg-blue-700;
+    bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* 토스트 */
+  .toast {
+    @apply fixed left-1/2 z-40 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center gap-3 rounded-xl bg-slate-900 px-4 py-3 text-sm text-white shadow-xl;
+    bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  }
+  .toast[data-type='success'] {
+    @apply bg-emerald-700;
+  }
+  .toast[data-type='error'] {
+    @apply bg-red-700;
+  }
+  .toast-action {
+    @apply btn h-9 shrink-0 rounded-lg bg-white/15 px-3 text-sm text-white active:bg-white/25;
+  }
+
+  /* 설정 시트 (아래에서 올라오는 창) */
+  .sheet {
+    @apply w-full max-w-md rounded-t-2xl bg-white p-5 text-slate-900 shadow-2xl;
+    margin: auto auto 0;
+    padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+  }
+  .sheet::backdrop {
+    background: rgb(15 23 42 / 0.55);
+  }
+}
+
+@layer utilities {
+  .field-attention {
+    animation: field-attention 1.6s ease-out;
+  }
+  .card-flash {
+    animation: card-flash 1.4s ease-out;
+  }
+}
+
+@keyframes field-attention {
+  0% {
+    box-shadow: 0 0 0 0 rgb(37 99 235 / 0.7);
+  }
+  25% {
+    box-shadow: 0 0 0 6px rgb(37 99 235 / 0.35);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgb(37 99 235 / 0);
+  }
+}
+
+@keyframes card-flash {
+  0% {
+    box-shadow: 0 0 0 3px rgb(37 99 235 / 0.8);
+  }
+  100% {
+    box-shadow: 0 0 0 3px rgb(37 99 235 / 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .field-attention,
+  .card-flash {
+    animation: none;
+  }
+  .btn {
+    transition: none;
+  }
+}

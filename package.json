@@ -1,0 +1,20 @@
+{
+  "name": "mart-expiry",
+  "version": "0.1.0",
+  "private": true,
+  "description": "마트 유통기한·재고 관리 모바일 웹앱 (MVP 1단계)",
+  "type": "module",
+  "scripts": {
+    "start": "node scripts/serve.js",
+    "build:css": "tailwindcss -i css/input.css -o css/app.css --minify",
+    "vendor": "node scripts/copy-vendor.js",
+    "icons": "node scripts/make-icons.js",
+    "test": "node --test \"tests/unit/*.test.js\"",
+    "test:e2e": "node --test --test-concurrency=1 \"tests/e2e/*.test.js\"",
+    "test:all": "npm test && npm run test:e2e"
+  },
+  "devDependencies": {
+    "html5-qrcode": "2.3.8",
+    "tailwindcss": "3.4.19"
+  }
+}
