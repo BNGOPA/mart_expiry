@@ -202,6 +202,16 @@ test('같은 상품 + 같은 유통기한 재입고 → 수량 합산', async ()
   assert.equal((await cards()).filter((c) => c.name === '신라면').length, 2);
 });
 
+test('손으로 친 바코드의 체크숫자가 틀리면 경고', async () => {
+  const typo = SHIN.slice(0, 12) + ((Number(SHIN[12]) + 1) % 10);
+  await page.fill('#barcode', typo);
+  await page.press('#barcode', 'Enter');
+  await page.waitForFunction(() => document.getElementById('name-hint').textContent.includes('체크숫자'));
+  assert.equal(await page.getAttribute('#name-hint', 'data-tone'), 'warn');
+  assert.equal(await activeId(), 'barcode', '바코드 칸에 머물러 수정 유도');
+  await page.click('#btn-reset');
+});
+
 test('나머지 퀵 버튼: +7일, +14일, +1달', async () => {
   for (const [label, expected] of [
     ['+7일', D.addDays(today, 7)],
@@ -346,6 +356,7 @@ test('설정: JSON 내보내기 → 데이터 삭제 → JSON 불러오기로 �
   const before = await cards();
   await page.click('#btn-settings');
   await page.waitForSelector('#settings-dialog[open]');
+  assert.match(await page.textContent('#app-info'), /인식 엔진: (크롬 내장 인식기|ZXing\(라이브러리\))/);
   assert.equal(await page.textContent('#stat-products'), '4'); // 신라면, 새우깡, 서울우유, 진라면
   assert.equal(await page.textContent('#stat-items'), String(before.length));
 

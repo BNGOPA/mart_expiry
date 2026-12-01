@@ -2,7 +2,7 @@
 //
 // ★ 앱 파일을 수정해서 다시 배포할 때는 아래 CACHE_VERSION 숫자를 꼭 올릴 것.
 //   (올리지 않으면 폰에는 예전 파일이 계속 보인다)
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const CACHE_NAME = `mart-expiry-v${CACHE_VERSION}`;
 
 const APP_FILES = [

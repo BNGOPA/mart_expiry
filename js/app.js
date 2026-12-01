@@ -4,7 +4,15 @@
 
 import { StorageRepo, StorageError, QUANTITY_MIN, QUANTITY_MAX } from './storage.js';
 import { splitHighlight } from './koreanSearch.js';
-import { startScanner, stopScanner, scanImageFile, preloadScanner, isScanning } from './scanner.js';
+import {
+  startScanner,
+  stopScanner,
+  scanImageFile,
+  preloadScanner,
+  isScanning,
+  isValidRetailBarcode,
+  getScannerEngineInfo,
+} from './scanner.js';
 import * as D from './dateUtil.js';
 import {
   platform,
@@ -17,7 +25,7 @@ import {
   registerServiceWorker,
 } from './platform.js';
 
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.1.1';
 
 const repo = StorageRepo;
 
@@ -414,6 +422,12 @@ async function handleBarcode(rawCode) {
       if (state.nameAutoFilled) el.name.value = '';
       state.knownProduct = null;
       state.nameAutoFilled = false;
+      // 손으로 친 번호가 체크숫자와 안 맞으면 오타일 가능성이 크다 (스캔 결과는 이미 검증됨)
+      if (/^(\d{8}|\d{12}|\d{13})$/.test(code) && !isValidRetailBarcode(code)) {
+        setNameHint('바코드 번호가 올바르지 않을 수 있습니다 (체크숫자 불일치). 번호를 다시 확인해 주세요.', 'warn');
+        focusField(el.barcode);
+        return;
+      }
       setNameHint('처음 보는 바코드입니다. 상품명을 한 번만 입력하면 다음부터 자동으로 채워집니다.', 'new');
       focusField(el.name.value.trim() ? el.expiry : el.name);
     }
@@ -458,7 +472,9 @@ async function openScanner() {
       closeScannerPanel();
       handleBarcode(code);
     });
-    if (!el.scannerPanel.hidden) setScannerMessage('바코드를 네모 칸 안에 맞춰 주세요.');
+    if (!el.scannerPanel.hidden) {
+      setScannerMessage(`바코드를 네모 칸 안에 맞춰 주세요. (인식 엔진: ${getScannerEngineInfo().expected})`);
+    }
   } catch (err) {
     setScannerMessage(`${err.message ?? '카메라를 시작하지 못했습니다.'} (사진으로 스캔하거나 바코드 숫자를 직접 입력할 수 있습니다)`, true);
   } finally {
@@ -768,7 +784,10 @@ async function openSettings() {
   } catch (err) {
     handleError(err);
   }
-  el.appInfo.textContent = `버전 ${APP_VERSION} · ${platform.isAndroid ? 'Android' : platform.isIOS ? 'iOS' : '기타'}${platform.isStandalone ? ' · 앱 모드' : ''}`;
+  const engine = getScannerEngineInfo();
+  el.appInfo.textContent =
+    `버전 ${APP_VERSION} · ${platform.isAndroid ? 'Android' : platform.isIOS ? 'iOS' : '기타'}` +
+    `${platform.isStandalone ? ' · 앱 모드' : ''} · 인식 엔진: ${engine.lastUsed ?? engine.expected}`;
   if (!el.settings.open) el.settings.showModal();
 }
 

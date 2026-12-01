@@ -5,6 +5,13 @@
 //   stopScanner()                       카메라 끄기
 //   scanImageFile(file)                 사진 파일에서 바코드 읽기 (실시간 카메라 대안)
 //   preloadScanner()                    라이브러리 미리 불러오기 (첫 스캔 대기 시간 줄이기)
+//   getScannerEngineInfo()              어느 인식 엔진을 쓰는지 (크롬 내장 / ZXing)
+//
+// 오독 방지 (한두 자리가 틀리게 찍히는 문제 대응)
+//   1) 체크숫자 검증: EAN-13/EAN-8/UPC-A 마지막 자리로 틀린 번호를 걸러낸다
+//   2) 연속 일치 확인: 같은 번호가 연속 2번 읽혀야 확정 (중간에 다른 번호가 끼면 3번)
+//   3) 고해상도 + 연속 초점 요청: 가는 막대가 뭉개지지 않게
+//   4) 오독이 잦은 형식(UPC-E, CODE-128)은 인식 대상에서 제외
 //
 // 라이브러리(약 370KB)는 앱 시작 속도를 위해 필요할 때 불러온다.
 
@@ -19,6 +26,78 @@ export class ScannerError extends Error {
     this.code = code; // INSECURE | NO_CAMERA_API | LIB_LOAD_FAILED | PERMISSION_DENIED | NO_CAMERA | CAMERA_BUSY | NOT_FOUND | UNKNOWN
     if (cause !== undefined) this.cause = cause;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* 오독 방지 (순수 함수 — 단위 테스트 대상)                               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 소매 상품 바코드(EAN-13, EAN-8, UPC-A) 체크숫자 검증.
+ * 숫자 8/12/13자리이고 마지막 자리가 맞으면 true.
+ */
+export function isValidRetailBarcode(code) {
+  const s = String(code ?? '');
+  if (!/^(\d{8}|\d{12}|\d{13})$/.test(s)) return false;
+  const digits = [...s].map(Number);
+  const check = digits.pop();
+  // 오른쪽(체크숫자 바로 앞)부터 가중치 3, 1, 3, 1 ...
+  let sum = 0;
+  for (let i = digits.length - 1, w = 3; i >= 0; i--, w = 4 - w) sum += digits[i] * w;
+  return (10 - (sum % 10)) % 10 === check;
+}
+
+/**
+ * 연속 일치 확인기.
+ * push(번호)가 확정된 번호를 돌려주면 그 번호를 쓴다 (아직이면 null).
+ * 같은 번호가 연속 required번 읽혀야 확정. 한 번이라도 다른 번호가 섞였으면
+ * 흔들리는 상황이므로 requiredAfterConflict번으로 기준을 올린다.
+ */
+export function createReadConfirmer({ required = 2, requiredAfterConflict = 3 } = {}) {
+  let last = null;
+  let streak = 0;
+  let conflict = false;
+  return {
+    push(code) {
+      if (code === last) {
+        streak += 1;
+      } else {
+        if (last !== null) conflict = true;
+        last = code;
+        streak = 1;
+      }
+      return streak >= (conflict ? requiredAfterConflict : required) ? code : null;
+    },
+    reset() {
+      last = null;
+      streak = 0;
+      conflict = false;
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 인식 엔진 정보                                                        */
+/* ------------------------------------------------------------------ */
+
+let lastEngine = null; // 마지막으로 실제 인식에 쓰인 엔진 ('BarcodeDetector' | 'zxing-js')
+
+const ENGINE_LABEL = {
+  BarcodeDetector: '크롬 내장 인식기',
+  'zxing-js': 'ZXing(라이브러리)',
+};
+
+function nativeDetectorAvailable() {
+  return typeof globalThis.BarcodeDetector === 'function';
+}
+
+/** { expected: 이 기기에서 쓸 엔진 이름, lastUsed: 마지막으로 실제 읽은 엔진 이름 | null } */
+export function getScannerEngineInfo() {
+  const expected = nativeDetectorAvailable() ? 'BarcodeDetector' : 'zxing-js';
+  return {
+    expected: ENGINE_LABEL[expected],
+    lastUsed: lastEngine ? (ENGINE_LABEL[lastEngine] ?? lastEngine) : null,
+  };
 }
 
 let libPromise = null;
@@ -59,8 +138,9 @@ export function preloadScanner() {
 
 function formats(lib) {
   const F = lib.Html5QrcodeSupportedFormats;
-  // 국내 상품은 대부분 880으로 시작하는 EAN-13
-  return [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128];
+  // 국내 상품은 대부분 880으로 시작하는 EAN-13.
+  // UPC-E·CODE-128은 EAN-13 일부를 잘못 읽어 엉뚱한 번호를 만드는 경우가 있어 제외한다.
+  return [F.EAN_13, F.EAN_8, F.UPC_A];
 }
 
 function createInstance(lib, elementId) {
@@ -112,11 +192,14 @@ export async function startScanner(elementId, onBarcode) {
   const instance = createInstance(lib, elementId);
   const session = { instance, started: null, stopping: null, done: false };
   active = session;
+  const confirmer = createReadConfirmer();
 
-  const onSuccess = (decodedText) => {
-    if (session.done) return; // 같은 바코드 연속 인식 방지
+  const onSuccess = (decodedText, decodedResult) => {
+    if (session.done) return; // 확정 후 들어오는 프레임은 무시
     const code = String(decodedText ?? '').trim();
-    if (!code) return;
+    if (!isValidRetailBarcode(code)) return; // 체크숫자가 틀린 오독은 버림
+    lastEngine = decodedResult?.result?.debugData?.decoderName ?? lastEngine;
+    if (confirmer.push(code) !== code) return; // 연속으로 같은 번호가 나올 때까지 대기
     session.done = true;
     vibrate(80);
     stopScanner().finally(() => onBarcode(code));
@@ -129,7 +212,16 @@ export async function startScanner(elementId, onBarcode) {
       .start(
         { facingMode: 'environment' },
         {
-          fps: 12,
+          fps: 15,
+          // 해상도가 낮으면 가는 막대가 뭉개져 한두 자리가 틀리게 읽힌다.
+          // 크롬 내장 인식기는 고해상도도 빠르게 처리하고, ZXing은 부담이 커서 한 단계 낮춘다.
+          // (advanced 안의 focusMode는 지원하지 않는 폰에서는 그냥 무시된다)
+          videoConstraints: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: nativeDetectorAvailable() ? 1920 : 1280 },
+            height: { ideal: nativeDetectorAvailable() ? 1080 : 720 },
+            advanced: [{ focusMode: 'continuous' }],
+          },
           // 바코드는 가로로 길어서 가로로 넓은 인식 영역을 쓴다
           qrbox: (w, h) => ({
             width: Math.max(120, Math.floor(w * 0.86)),
@@ -232,9 +324,12 @@ export async function scanImageFile(file, elementId) {
   const lib = await loadLibrary();
   const instance = createInstance(lib, elementId);
   try {
-    const text = await instance.scanFile(file, false);
+    const text = String(await instance.scanFile(file, false)).trim();
+    if (!isValidRetailBarcode(text)) {
+      throw new Error(`체크숫자 불일치: ${text}`);
+    }
     vibrate(80);
-    return String(text).trim();
+    return text;
   } catch (err) {
     throw new ScannerError(
       'NOT_FOUND',
