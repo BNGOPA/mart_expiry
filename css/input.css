@@ -77,6 +77,74 @@
     @apply btn h-10 w-10 rounded-full active:bg-white/10;
   }
 
+  .chip-today {
+    @apply border-slate-300 bg-white text-slate-700;
+  }
+  .scan-btn {
+    @apply btn h-12 shrink-0 border border-blue-200 bg-blue-50 px-3 text-blue-700 active:bg-blue-100;
+  }
+
+  /* 가로 날짜 다이얼 (js/dateDial.js) */
+  .date-dial {
+    @apply flex select-none items-stretch gap-1.5;
+  }
+  .dial-step {
+    @apply btn w-11 shrink-0 border border-slate-200 bg-slate-50 text-2xl text-slate-600 active:bg-slate-200;
+  }
+  .dial-window {
+    @apply relative h-16 min-w-0 flex-1 cursor-grab overflow-hidden rounded-xl border border-slate-200 bg-slate-50 outline-none focus-visible:ring-2 focus-visible:ring-blue-300;
+    touch-action: pan-y; /* 세로 = 페이지 스크롤, 가로 = 날짜 조정 */
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 16%, #000 84%, transparent);
+    mask-image: linear-gradient(to right, transparent, #000 16%, #000 84%, transparent);
+  }
+  .dial-window.is-dragging {
+    cursor: grabbing;
+  }
+  .dial-track {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(50% - var(--dial-step) * (var(--dial-radius) + 0.5));
+    display: flex;
+    will-change: transform;
+  }
+  .dial-cell {
+    @apply flex flex-none flex-col items-center pt-0.5;
+    width: var(--dial-step);
+  }
+  .dial-month {
+    @apply h-3.5 text-[10px] font-bold leading-[0.875rem] text-blue-600;
+  }
+  .dial-tick {
+    @apply h-2 w-px bg-slate-300;
+  }
+  .dial-day {
+    @apply text-[15px] font-semibold leading-5 tabular-nums text-slate-700;
+  }
+  .dial-week {
+    @apply text-[10px] leading-3 text-slate-400;
+  }
+  .dial-cell.is-sat .dial-week {
+    @apply text-blue-500;
+  }
+  .dial-cell.is-sun .dial-week {
+    @apply text-red-500;
+  }
+  .dial-cell.is-past .dial-day {
+    @apply font-normal text-slate-400;
+  }
+  .dial-cell.is-today .dial-tick {
+    @apply h-2 w-1 rounded-full bg-red-500;
+  }
+  .dial-cell.is-center .dial-day {
+    @apply text-[17px] font-extrabold text-blue-700;
+  }
+  .dial-center {
+    @apply pointer-events-none absolute inset-y-1 rounded-lg border-2 border-blue-500 bg-blue-500/10;
+    left: calc(50% - var(--dial-step) / 2);
+    width: var(--dial-step);
+  }
+
   /* 자동완성 */
   .suggestions {
     @apply absolute left-0 right-0 top-full z-20 mt-1 max-h-72 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 shadow-lg;

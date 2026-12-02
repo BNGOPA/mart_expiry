@@ -13,7 +13,7 @@ const stripComments = (src) =>
     .replace(/(^|[^:'"])\/\/.*$/gm, '$1');
 
 test('storage.js 외의 앱 코드는 localStorage 에 접근하지 않는다', async () => {
-  for (const f of ['js/app.js', 'js/koreanSearch.js', 'js/scanner.js', 'js/dateUtil.js', 'js/platform.js', 'index.html']) {
+  for (const f of ['js/app.js', 'js/koreanSearch.js', 'js/scanner.js', 'js/dateUtil.js', 'js/platform.js', 'js/dateDial.js', 'index.html']) {
     const src = stripComments(await readFile(new URL(f, root), 'utf8'));
     assert.ok(!/localStorage|sessionStorage|indexedDB/.test(src), `${f} 에서 저장소 직접 접근 발견`);
   }
@@ -36,7 +36,7 @@ test('StorageRepo 의 모든 메서드는 async 함수', async () => {
 
 test('서비스 워커 캐시 목록에 모든 js 모듈이 들어 있다', async () => {
   const sw = await readFile(new URL('sw.js', root), 'utf8');
-  for (const f of ['app', 'storage', 'koreanSearch', 'scanner', 'dateUtil', 'platform']) {
+  for (const f of ['app', 'storage', 'koreanSearch', 'scanner', 'dateUtil', 'platform', 'dateDial']) {
     assert.ok(sw.includes(`./js/${f}.js`), `sw.js 에 ${f}.js 누락`);
   }
 });

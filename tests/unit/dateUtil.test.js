@@ -64,3 +64,28 @@ test('오늘 날짜는 현지 시간 기준', () => {
   const local = new Date(2026, 11, 1, 0, 30);
   assert.equal(D.todayISO(local), '2026-12-01');
 });
+
+test('배지 문구: 만료 / 당일 / 임박 / 여유', () => {
+  assert.equal(D.expiryBadgeText(-3), '만료 D+3');
+  assert.equal(D.expiryBadgeText(-1), '만료 D+1');
+  assert.equal(D.expiryBadgeText(0), '당일', '당일은 만료로 표기하지 않음');
+  assert.equal(D.expiryBadgeText(1), '임박 D-1');
+  assert.equal(D.expiryBadgeText(3), '임박 D-3');
+  assert.equal(D.expiryBadgeText(4), 'D-4');
+});
+
+test('요일', () => {
+  assert.equal(D.weekdayKo('2026-12-02'), '수');
+  assert.equal(D.weekdayKo('2026-12-06'), '일');
+  assert.equal(D.weekdayKo('2027-01-02'), '토');
+  assert.equal(D.weekdayKo('잘못된 값'), '');
+});
+
+test('누적 가산: 12/2 +7일 → 12/9, +1일×3 → 12/12, +1달 말일 보정 누적', () => {
+  let v = D.addDays('2026-12-02', 7);
+  assert.equal(v, '2026-12-09');
+  for (let i = 0; i < 3; i++) v = D.addDays(v, 1);
+  assert.equal(v, '2026-12-12');
+  // +1달을 반복하면 말일이 밀린다 (설계상 허용: 1/31 → 2/28 → 3/28)
+  assert.equal(D.addMonths(D.addMonths('2027-01-31', 1), 1), '2027-03-28');
+});

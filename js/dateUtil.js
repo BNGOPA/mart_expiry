@@ -106,3 +106,27 @@ export function ddayLabel(days) {
   if (days === 0) return 'D-Day';
   return days > 0 ? `D-${days}` : `D+${-days}`;
 }
+
+/**
+ * 재고 배지 문구
+ *   만료(유통기한 < 오늘)  → "만료 D+2"
+ *   당일(유통기한 = 오늘)  → "당일"      (당일까지는 판매 가능 → 만료와 구분)
+ *   임박(D-1 ~ D-3)        → "임박 D-2"
+ *   여유(D-4 이상)         → "D-12"
+ */
+export function expiryBadgeText(days) {
+  const status = expiryStatus(days);
+  if (status === 'expired') return `만료 ${ddayLabel(days)}`;
+  if (status === 'today') return '당일';
+  if (status === 'soon') return `임박 ${ddayLabel(days)}`;
+  return ddayLabel(days);
+}
+
+const WEEKDAYS_KO = ['일', '월', '화', '수', '목', '금', '토'];
+
+/** "2026-12-02" → "수" */
+export function weekdayKo(iso) {
+  const p = parseISO(iso);
+  if (!p) return '';
+  return WEEKDAYS_KO[new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay()];
+}

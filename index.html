@@ -41,12 +41,44 @@
       <section id="register" class="mt-4 rounded-2xl bg-white p-4 shadow-sm" aria-labelledby="register-title">
         <h2 id="register-title" class="sr-only">재고 등록</h2>
         <form id="register-form" novalidate autocomplete="off">
-          <button id="btn-scan" type="button" class="btn-primary w-full text-lg">
-            <svg viewBox="0 0 24 24" class="mr-2 h-6 w-6" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path stroke-linecap="round" d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M10 8v8M13 8v8M17 8v8" />
-            </svg>
-            바코드 스캔
-          </button>
+          <!-- 1) 상품명 검색 (초성 가능) : 카메라 없이도 바로 입력 -->
+          <label for="name" class="field-label">상품명</label>
+          <div class="relative">
+            <input
+              id="name"
+              name="name"
+              class="field"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded="false"
+              aria-controls="suggestions"
+              enterkeyhint="next"
+              placeholder="상품명 또는 초성 (예: ㅅㄹㅁ)"
+              maxlength="100"
+            />
+            <ul id="suggestions" class="suggestions" role="listbox" aria-label="상품 자동완성" hidden></ul>
+          </div>
+          <p id="name-hint" class="hint"></p>
+
+          <!-- 2) 바코드 숫자 직접 입력 + 카메라 스캔 (보조) -->
+          <label for="barcode" class="field-label mt-1">바코드</label>
+          <div class="flex gap-2">
+            <input
+              id="barcode"
+              name="barcode"
+              class="field min-w-0 flex-1 tabular-nums"
+              inputmode="numeric"
+              enterkeyhint="next"
+              placeholder="숫자 직접 입력"
+              maxlength="64"
+            />
+            <button id="btn-scan" type="button" class="scan-btn" aria-label="카메라로 바코드 스캔">
+              <svg viewBox="0 0 24 24" class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path stroke-linecap="round" d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M10 8v8M13 8v8M17 8v8" />
+              </svg>
+              <span class="ml-1 text-sm">스캔</span>
+            </button>
+          </div>
 
           <!-- 카메라 화면 -->
           <div id="scanner-panel" class="mt-3" hidden>
@@ -62,36 +94,8 @@
           </div>
           <div id="scan-file-work" class="scan-file-work" aria-hidden="true"></div>
 
-          <label for="barcode" class="field-label mt-4">바코드</label>
-          <input
-            id="barcode"
-            name="barcode"
-            class="field"
-            inputmode="numeric"
-            enterkeyhint="next"
-            placeholder="스캔하거나 숫자 입력"
-            maxlength="64"
-          />
-
-          <label for="name" class="field-label mt-3">상품명</label>
-          <div class="relative">
-            <input
-              id="name"
-              name="name"
-              class="field"
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded="false"
-              aria-controls="suggestions"
-              enterkeyhint="next"
-              placeholder="예: 신라면 또는 초성 ㅅㄹㅁ"
-              maxlength="100"
-            />
-            <ul id="suggestions" class="suggestions" role="listbox" aria-label="상품 자동완성" hidden></ul>
-          </div>
-          <p id="name-hint" class="hint"></p>
-
-          <label for="expiry" class="field-label mt-1">유통기한</label>
+          <!-- 3) 유통기한: 입력칸 → 가로 다이얼 → 누적 버튼 -->
+          <label for="expiry" class="field-label mt-4">유통기한</label>
           <input
             id="expiry"
             name="expiry"
@@ -102,10 +106,11 @@
             maxlength="10"
           />
           <p id="expiry-hint" class="hint"></p>
-          <div id="quick-dates" class="mt-1 grid grid-cols-4 gap-2">
-            <button type="button" class="chip" data-days="3">+3일</button>
+          <div id="date-dial" class="mt-1"></div>
+          <div id="quick-dates" class="mt-2 grid grid-cols-4 gap-2">
+            <button type="button" class="chip chip-today" data-action="today">오늘</button>
+            <button type="button" class="chip" data-days="1">+1일</button>
             <button type="button" class="chip" data-days="7">+7일</button>
-            <button type="button" class="chip" data-days="14">+14일</button>
             <button type="button" class="chip" data-months="1">+1달</button>
           </div>
 
@@ -131,7 +136,7 @@
       <section id="dashboard" class="mt-6" aria-labelledby="dashboard-title">
         <div class="flex items-center gap-2">
           <h2 id="dashboard-title" class="text-base font-bold">재고 현황</h2>
-          <div id="summary" class="ml-auto flex gap-1.5"></div>
+          <div id="summary" class="ml-auto flex flex-wrap justify-end gap-1.5"></div>
         </div>
         <div id="inventory-list" class="mt-1"></div>
         <p id="empty-state" class="mt-6 rounded-2xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500" hidden>
@@ -141,9 +146,9 @@
     </main>
 
     <!-- 등록 칸이 화면 밖일 때 나타나는 빠른 스캔 버튼 -->
-    <button id="fab-scan" type="button" class="fab" aria-label="맨 위로 가서 바코드 스캔" hidden>
-      <svg viewBox="0 0 24 24" class="h-7 w-7" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-        <path stroke-linecap="round" d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M10 8v8M13 8v8M17 8v8" />
+    <button id="fab-scan" type="button" class="fab" aria-label="맨 위 등록 칸으로 이동" hidden>
+      <svg viewBox="0 0 24 24" class="h-7 w-7" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+        <path stroke-linecap="round" d="M12 5v14M5 12h14" />
       </svg>
     </button>
 

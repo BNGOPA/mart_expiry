@@ -35,11 +35,16 @@ export function vibrate(pattern = 60) {
  *   → 강조 표시로 "여기를 탭하세요"를 보여 주는 방식으로 이미 대비해 둠.
  *     실기기에서 부족하면 이 함수 안에서만 방식을 바꾼다.
  */
-export function focusField(el, { select = false } = {}) {
+export function focusField(el, { select = false, keyboard = true } = {}) {
   if (!el) return;
   try {
-    el.focus({ preventScroll: true });
-    if (select && typeof el.select === 'function') el.select();
+    if (keyboard) {
+      el.focus({ preventScroll: true });
+      if (select && typeof el.select === 'function') el.select();
+    } else {
+      // 키패드 없이 위치만 안내 (열려 있던 키패드는 닫는다)
+      document.activeElement?.blur?.();
+    }
   } catch {
     /* 무시 */
   }
@@ -129,16 +134,34 @@ export function onAppHidden(callback) {
   window.addEventListener('pagehide', callback);
 }
 
-/** 서비스 워커 등록 (오프라인 사용). 업데이트가 적용되면 onUpdated 호출 */
+let swRegistration = null;
+
+/** 서비스 워커 등록 (오프라인 사용). 새 버전이 활성화되면 onUpdated 호출 */
 export function registerServiceWorker(url, { onUpdated } = {}) {
   if (!('serviceWorker' in nav) || !platform.isSecureContext) return;
   const hadController = Boolean(nav.serviceWorker.controller);
   nav.serviceWorker.addEventListener('controllerchange', () => {
     if (hadController) onUpdated?.();
   });
-  window.addEventListener('load', () => {
-    nav.serviceWorker.register(url).catch(() => {
-      /* 오프라인 캐시는 부가 기능이므로 실패해도 앱은 동작 */
-    });
+  const register = () =>
+    nav.serviceWorker
+      .register(url)
+      .then((reg) => {
+        swRegistration = reg;
+      })
+      .catch(() => {
+        /* 오프라인 캐시는 부가 기능이므로 실패해도 앱은 동작 */
+      });
+  if (document.readyState === 'complete') register();
+  else window.addEventListener('load', register);
+}
+
+/**
+ * 서버에 새 버전이 있는지 확인 요청.
+ * 홈 화면 앱은 껐다 켜지 않고 백그라운드에서 돌아오는 경우가 많아, 돌아올 때마다 부른다.
+ */
+export function checkForAppUpdate() {
+  swRegistration?.update().catch(() => {
+    /* 오프라인 등 → 다음에 다시 */
   });
 }

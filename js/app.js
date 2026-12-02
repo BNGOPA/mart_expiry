@@ -14,6 +14,7 @@ import {
   getScannerEngineInfo,
 } from './scanner.js';
 import * as D from './dateUtil.js';
+import { createDateDial } from './dateDial.js';
 import {
   platform,
   focusField,
@@ -23,9 +24,10 @@ import {
   onAppVisible,
   onAppHidden,
   registerServiceWorker,
+  checkForAppUpdate,
 } from './platform.js';
 
-export const APP_VERSION = '0.1.1';
+export const APP_VERSION = '0.2.0';
 
 const repo = StorageRepo;
 
@@ -50,6 +52,7 @@ const el = {
   expiry: $('expiry'),
   expiryHint: $('expiry-hint'),
   quickDates: $('quick-dates'),
+  dateDial: $('date-dial'),
   qty: $('qty'),
   qtyControls: $('qty-controls'),
   btnReset: $('btn-reset'),
@@ -103,8 +106,13 @@ const state = {
   searchSeq: 0,
   submitting: false,
   lookedUpBarcode: null, // 마지막으로 조회한 바코드 (같은 값 중복 조회 방지)
+  expiryTouched: false, // 유통기한을 사용자가 직접 바꿨는지 (기본값 '오늘'이면 false)
+  updateReady: false, // 새 버전이 받아져 적용을 기다리는 중
   pending: new Set(), // 처리 중인 재고 id (버튼 연타 방지)
 };
+
+/** 가로 날짜 다이얼 (init에서 생성) */
+let dial = null;
 
 const STATUS = {
   expired: {
@@ -116,8 +124,8 @@ const STATUS = {
     card: 'border-red-500 bg-red-50',
   },
   soon: {
-    badge: 'bg-amber-400 text-amber-950',
-    card: 'border-amber-400 bg-white',
+    badge: 'bg-yellow-300 text-yellow-950',
+    card: 'border-yellow-400 bg-white',
   },
   ok: {
     badge: 'bg-emerald-600 text-white',
@@ -127,23 +135,34 @@ const STATUS = {
 
 const SECTIONS = [
   {
-    key: 'urgent',
-    id: 'sec-urgent',
-    title: '만료 · 오늘',
-    statuses: ['expired', 'today'],
+    key: 'expired',
+    id: 'sec-expired',
+    title: '만료 · 폐기 대상',
+    statuses: ['expired'],
     head: 'text-red-700',
     dot: 'bg-red-500',
     chip: 'bg-red-600 text-white',
     chipLabel: '만료',
   },
   {
+    // 당일까지는 판매 가능 → 만료와 글자로 구분하되, 주의 수준은 같아서 같은 빨간색
+    key: 'today',
+    id: 'sec-today',
+    title: '당일 · 오늘까지 판매',
+    statuses: ['today'],
+    head: 'text-red-700',
+    dot: 'bg-red-500',
+    chip: 'bg-red-600 text-white',
+    chipLabel: '당일',
+  },
+  {
     key: 'soon',
     id: 'sec-soon',
     title: '임박 D-1 ~ D-3',
     statuses: ['soon'],
-    head: 'text-amber-700',
-    dot: 'bg-amber-400',
-    chip: 'bg-amber-400 text-amber-950',
+    head: 'text-yellow-700',
+    dot: 'bg-yellow-400',
+    chip: 'bg-yellow-300 text-yellow-950',
     chipLabel: '임박',
   },
   {
@@ -159,7 +178,7 @@ const SECTIONS = [
 ];
 
 function badgeText(days) {
-  return days < 0 ? `만료 ${D.ddayLabel(days)}` : D.ddayLabel(days);
+  return D.expiryBadgeText(days);
 }
 
 /* ------------------------------------------------------------------ */
@@ -416,8 +435,8 @@ async function handleBarcode(rawCode) {
       state.knownProduct = product;
       state.nameAutoFilled = true;
       el.name.value = product.name;
-      setNameHint('등록된 상품입니다. 유통기한만 입력하세요.', 'ok');
-      focusField(el.expiry);
+      setNameHint('등록된 상품입니다. 유통기한만 맞추세요.', 'ok');
+      showExpiryStep();
     } else {
       if (state.nameAutoFilled) el.name.value = '';
       state.knownProduct = null;
@@ -429,7 +448,8 @@ async function handleBarcode(rawCode) {
         return;
       }
       setNameHint('처음 보는 바코드입니다. 상품명을 한 번만 입력하면 다음부터 자동으로 채워집니다.', 'new');
-      focusField(el.name.value.trim() ? el.expiry : el.name);
+      if (el.name.value.trim()) showExpiryStep();
+      else focusField(el.name);
     }
   } catch (err) {
     handleError(err);
@@ -438,20 +458,26 @@ async function handleBarcode(rawCode) {
 
 function onBarcodeInput() {
   state.lookedUpBarcode = null;
-  if (el.barcode.value.trim() === '') {
+  const v = el.barcode.value.replace(/\s+/g, '');
+  if (v === '') {
     if (state.nameAutoFilled) el.name.value = '';
     state.knownProduct = null;
     state.nameAutoFilled = false;
     setNameHint('');
+    return;
   }
+  // 13자리(국내 상품 EAN-13)를 다 치면 Enter 없이 바로 사전 조회.
+  // 8·12자리는 13자리를 치는 도중일 수 있어 Enter나 칸 벗어날 때 조회한다.
+  if (/^\d{13}$/.test(v)) handleBarcode(v);
 }
 
 function onBarcodeKeydown(e) {
-  if (e.key === 'Enter') {
-    e.preventDefault();
-    if (el.barcode.value.trim()) handleBarcode(el.barcode.value);
-    else focusField(el.name);
-  }
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const v = el.barcode.value.replace(/\s+/g, '');
+  if (v && v !== state.lookedUpBarcode) handleBarcode(v);
+  else if (!el.name.value.trim()) focusField(el.name);
+  else showExpiryStep(); // 이미 조회한 번호 → 다음 단계로
 }
 
 /* ------------------------------------------------------------------ */
@@ -595,9 +621,9 @@ function chooseSuggestion(index) {
   state.nameAutoFilled = true;
   // 이미 스캔한 바코드가 있으면 그 바코드를 우선한다 (상품 사전에 새 바코드로 학습)
   if (!el.barcode.value.trim() && p.barcode) el.barcode.value = p.barcode;
-  setNameHint('등록된 상품입니다. 유통기한만 입력하세요.', 'ok');
+  setNameHint('등록된 상품입니다. 유통기한만 맞추세요.', 'ok');
   hideSuggestions();
-  focusField(el.expiry);
+  showExpiryStep();
 }
 
 function onNameKeydown(e) {
@@ -615,7 +641,7 @@ function onNameKeydown(e) {
     if (open && state.activeSuggestion >= 0) chooseSuggestion(state.activeSuggestion);
     else {
       hideSuggestions();
-      focusField(el.expiry);
+      showExpiryStep();
     }
   }
 }
@@ -633,7 +659,24 @@ function currentExpiry() {
   return D.parseCompactDate(v);
 }
 
+/**
+ * 상품이 정해진 뒤 유통기한 단계로 안내.
+ * 기본값(오늘)이 이미 들어 있으므로 키패드를 띄우지 않고 다이얼·버튼이 보이게만 한다.
+ * (숫자로 치고 싶으면 칸을 탭 → 전체 선택된 상태라 바로 6자리 입력)
+ */
+function showExpiryStep() {
+  focusField(el.expiry, { keyboard: false });
+}
+
+/** 유통기한 값을 바꾸고 화면(힌트·다이얼)을 맞춘다 */
+function setExpiry(iso, { touched = true } = {}) {
+  el.expiry.value = iso;
+  state.expiryTouched = touched;
+  updateExpiryHint();
+}
+
 function onExpiryInput() {
+  state.expiryTouched = true;
   const raw = el.expiry.value;
   if (!ISO_FULL.test(raw)) {
     let digits = raw.replace(/\D/g, '');
@@ -653,13 +696,18 @@ function updateExpiryHint() {
   let tone = 'muted';
   if (iso) {
     const days = D.daysUntil(iso, state.today);
+    const date = `${iso} (${D.weekdayKo(iso)})`;
     if (days < 0) {
-      text = `${iso} · 이미 지난 날짜입니다 (${badgeText(days)}). 맞으면 그대로 등록하세요.`;
+      text = `${date} · 이미 지난 날짜입니다 (${badgeText(days)}). 맞으면 그대로 등록하세요.`;
+      tone = 'warn';
+    } else if (days === 0) {
+      text = `${date} · 오늘 날짜(당일)로 등록됩니다. 다르면 아래 다이얼이나 버튼으로 바꾸세요.`;
       tone = 'warn';
     } else {
-      text = `${iso} · ${D.ddayLabel(days)}`;
+      text = `${date} · ${D.ddayLabel(days)}`;
       tone = 'ok';
     }
+    dial?.setValue(iso);
   } else if (digits.length === 6 || digits.length === 8) {
     text = '없는 날짜입니다. 다시 확인해 주세요.';
     tone = 'error';
@@ -668,24 +716,22 @@ function updateExpiryHint() {
   }
   el.expiryHint.textContent = text;
   el.expiryHint.dataset.tone = tone;
-
-  // 퀵 버튼과 같은 날짜면 버튼 강조
-  el.quickDates.querySelectorAll('button').forEach((b) => {
-    b.classList.toggle('chip-active', Boolean(iso) && quickDateValue(b) === iso);
-  });
 }
 
-function quickDateValue(btn) {
-  if (btn.dataset.days) return D.addDays(state.today, Number(btn.dataset.days));
-  if (btn.dataset.months) return D.addMonths(state.today, Number(btn.dataset.months));
-  return null;
-}
-
+/**
+ * [오늘] = 오늘로 되돌리기
+ * [+1일] [+7일] [+1달] = 지금 칸에 있는 날짜에 누적해서 더하기 (칸이 비었거나 틀리면 오늘 기준)
+ */
 function onQuickDate(e) {
   const btn = e.target.closest('button');
   if (!btn) return;
-  el.expiry.value = quickDateValue(btn);
-  updateExpiryHint();
+  if (btn.dataset.action === 'today') {
+    setExpiry(state.today, { touched: false });
+    return;
+  }
+  const base = currentExpiry() ?? state.today;
+  if (btn.dataset.days) setExpiry(D.addDays(base, Number(btn.dataset.days)));
+  else if (btn.dataset.months) setExpiry(D.addMonths(base, Number(btn.dataset.months)));
 }
 
 /* ------------------------------------------------------------------ */
@@ -713,7 +759,8 @@ function resetForm() {
   el.barcode.value = '';
   state.lookedUpBarcode = null;
   el.name.value = '';
-  el.expiry.value = '';
+  el.expiry.value = state.today; // 기본값: 오늘
+  state.expiryTouched = false;
   state.quantity = 1;
   state.knownProduct = null;
   state.nameAutoFilled = false;
@@ -763,6 +810,7 @@ async function onSubmit(e) {
     document.activeElement?.blur?.(); // 키패드 닫기
     await refreshInventory();
     flashCard(item.id);
+    setTimeout(maybeApplyUpdate, 1500); // 등록 알림을 잠깐 보여 준 뒤 업데이트 적용
   } catch (err) {
     handleError(err);
   } finally {
@@ -840,8 +888,35 @@ function checkDateRollover() {
   const t = D.todayISO();
   if (t === state.today) return;
   state.today = t;
+  // 손대지 않은 기본값(오늘)은 새 오늘로 바꾸고, 직접 고친 값은 그대로 둔다
+  if (!state.expiryTouched) el.expiry.value = t;
+  dial?.refresh();
   renderInventory();
   updateExpiryHint();
+}
+
+/* ------------------------------------------------------------------ */
+/* 자동 업데이트                                                          */
+/* ------------------------------------------------------------------ */
+
+/** 등록 폼에 입력 중인 내용이 있는지 */
+function isFormBusy() {
+  return Boolean(
+    el.name.value.trim() ||
+      el.barcode.value.trim() ||
+      state.expiryTouched ||
+      state.quantity !== 1 ||
+      state.submitting ||
+      el.settings.open ||
+      isScanning(),
+  );
+}
+
+/** 새 버전이 받아져 있으면, 입력 중이 아닐 때 바로 새로고침해서 적용 */
+function maybeApplyUpdate() {
+  if (!state.updateReady || isFormBusy()) return;
+  state.updateReady = false;
+  window.location.reload();
 }
 
 function setupFab() {
@@ -852,7 +927,7 @@ function setupFab() {
   io.observe(el.register);
   el.fab.addEventListener('click', () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    openScanner();
+    focusField(el.name);
   });
 }
 
@@ -890,11 +965,20 @@ function bindEvents() {
   });
 
   el.expiry.addEventListener('input', onExpiryInput);
+  // 칸을 탭하면 전체 선택 → 바로 6자리를 치면 덮어써진다
+  // (탭한 위치에 커서가 놓이며 선택이 풀리는 폰이 있어 한 번 더 선택)
+  el.expiry.addEventListener('focus', () => {
+    el.expiry.select();
+    setTimeout(() => {
+      if (document.activeElement === el.expiry) el.expiry.select();
+    }, 0);
+  });
   el.quickDates.addEventListener('click', onQuickDate);
   el.qtyControls.addEventListener('click', onQtyClick);
   el.btnReset.addEventListener('click', () => {
     resetForm();
-    focusField(el.barcode);
+    focusField(el.name);
+    maybeApplyUpdate();
   });
 
   el.list.addEventListener('click', onListClick);
@@ -914,7 +998,12 @@ function bindEvents() {
     if (e.target === el.settings) el.settings.close();
   });
 
-  onAppVisible(checkDateRollover);
+  onAppVisible(() => {
+    checkDateRollover();
+    checkForAppUpdate(); // 백그라운드에서 돌아올 때 새 버전 확인
+    maybeApplyUpdate();
+  });
+  el.settings.addEventListener('close', () => maybeApplyUpdate());
   onAppHidden(() => {
     if (isScanning()) closeScanner();
   });
@@ -922,6 +1011,11 @@ function bindEvents() {
 }
 
 async function init() {
+  dial = createDateDial(el.dateDial, {
+    getToday: () => state.today,
+    onChange: (iso) => setExpiry(iso),
+  });
+  el.expiry.value = state.today; // 기본값: 오늘
   bindEvents();
   setupFab();
   renderQuantity();
@@ -933,12 +1027,19 @@ async function init() {
   }
   requestPersistentStorage();
   registerServiceWorker('sw.js', {
-    onUpdated: () =>
-      toast('새 버전이 준비되었습니다.', {
-        action: '새로고침',
-        onAction: () => window.location.reload(),
-        duration: 10000,
-      }),
+    // 새 버전이 받아지면: 입력 중이 아니면 바로 적용, 입력 중이면 등록·초기화 후 적용
+    onUpdated: () => {
+      state.updateReady = true;
+      if (isFormBusy()) {
+        toast('새 버전이 있습니다. 입력을 마치면 자동으로 적용됩니다.', {
+          action: '지금 적용',
+          onAction: () => window.location.reload(),
+          duration: 6000,
+        });
+      } else {
+        maybeApplyUpdate();
+      }
+    },
   });
   // 첫 스캔 대기 시간을 줄이기 위해 여유 있을 때 스캐너 라이브러리를 미리 불러둔다
   const idle = window.requestIdleCallback ?? ((fn) => setTimeout(fn, 1500));
