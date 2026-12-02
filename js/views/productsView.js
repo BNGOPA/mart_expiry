@@ -1,0 +1,193 @@
+// ③ 제품 관리 탭: 상품 사전 조회·검색(초성) + 수정·삭제
+//
+// 데이터는 ctx.repo(StorageRepo)로만 다룬다.
+// 이름을 고치면 같은 제품의 재고 이름도 함께 바뀐다 (StorageRepo.updateProduct).
+
+import { splitHighlight } from '../koreanSearch.js';
+import { isValidRetailBarcode } from '../scanner.js';
+import { $, h, toast, handleError } from '../ui/dom.js';
+
+export function createProductsView(ctx) {
+  const { repo } = ctx;
+  const el = {
+    search: $('product-search'),
+    count: $('product-count'),
+    list: $('product-list'),
+    empty: $('product-empty'),
+    dialog: $('prod-edit-dialog'),
+    form: $('prod-edit-form'),
+    name: $('prod-edit-name'),
+    barcode: $('prod-edit-barcode'),
+    hint: $('prod-edit-hint'),
+    stock: $('prod-edit-stock'),
+    save: $('prod-edit-save'),
+    cancel: $('prod-edit-cancel'),
+  };
+
+  let seq = 0;
+  let products = []; // 지금 화면에 보이는 목록
+  const edit = { product: null, saving: false };
+
+  /** 제품별 재고 건수·수량 */
+  function stockMap() {
+    const map = new Map();
+    for (const it of ctx.getInventory()) {
+      const s = map.get(it.productId) ?? { items: 0, qty: 0 };
+      s.items += 1;
+      s.qty += it.quantity;
+      map.set(it.productId, s);
+    }
+    return map;
+  }
+
+  async function render() {
+    const my = ++seq;
+    const q = el.search.value.trim();
+    try {
+      const all = await repo.listProducts();
+      const shown = q
+        ? await repo.searchProducts(q, { limit: 1000 })
+        : [...all].sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+      if (my !== seq) return; // 더 최근 입력이 있음
+      products = shown;
+      const stock = stockMap();
+      el.list.replaceChildren(...shown.map((p) => renderItem(p, q, stock.get(p.id))));
+      el.count.textContent = q ? `검색 결과 ${shown.length}개 / 전체 ${all.length}개` : `등록 제품 ${all.length}개`;
+      el.empty.hidden = shown.length > 0;
+      el.empty.textContent = q ? '검색 결과가 없습니다.' : '아직 등록된 제품이 없습니다. 재고 등록에서 처음 등록하면 자동으로 저장됩니다.';
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  function renderItem(p, query, stock) {
+    const nameParts = query
+      ? splitHighlight(p.name, query).map((part) => (part.hit ? h('mark', { class: 'sugg-hit', text: part.text }) : part.text))
+      : p.name;
+    return h(
+      'li',
+      { class: 'product-item', dataset: { id: p.id } },
+      h(
+        'div',
+        { class: 'min-w-0 flex-1' },
+        h('p', { class: 'truncate font-semibold leading-6' }, nameParts),
+        h('p', { class: 'truncate text-xs tabular-nums text-slate-500', text: p.barcode ?? '바코드 없음' }),
+        h('p', {
+          class: `text-xs ${stock ? 'font-medium text-blue-700' : 'text-slate-400'}`,
+          text: stock ? `재고 ${stock.items}건 · ${stock.qty}개` : '재고 없음',
+        }),
+      ),
+      h(
+        'div',
+        { class: 'flex shrink-0 flex-col gap-1.5' },
+        h('button', { type: 'button', class: 'btn-edit h-9 px-4', dataset: { action: 'edit' }, 'aria-label': `${p.name} 수정`, text: '수정' }),
+        h('button', { type: 'button', class: 'btn-remove h-9 px-4', dataset: { action: 'delete' }, 'aria-label': `${p.name} 삭제`, text: '삭제' }),
+      ),
+    );
+  }
+
+  /* ---------------- 수정 ---------------- */
+
+  function setHint(text, tone = 'muted') {
+    el.hint.textContent = text;
+    el.hint.dataset.tone = tone;
+  }
+
+  function openEdit(p) {
+    edit.product = p;
+    el.name.value = p.name;
+    el.barcode.value = p.barcode ?? '';
+    setHint('');
+    const s = stockMap().get(p.id);
+    el.stock.textContent = s
+      ? `저장하면 이 제품의 재고 ${s.items}건 이름도 함께 바뀝니다.`
+      : '이 제품의 재고는 없습니다.';
+    el.dialog.showModal();
+  }
+
+  async function onEditSubmit(e) {
+    e.preventDefault();
+    const p = edit.product;
+    if (!p || edit.saving) return;
+    const name = el.name.value.trim();
+    const barcode = el.barcode.value.replace(/\s+/g, '');
+    if (!name) {
+      setHint('상품명을 입력해 주세요.', 'error');
+      el.name.focus();
+      return;
+    }
+    if (name === p.name && (barcode || null) === (p.barcode ?? null)) {
+      el.dialog.close();
+      return;
+    }
+    if (/^(\d{8}|\d{12}|\d{13})$/.test(barcode) && !isValidRetailBarcode(barcode)) {
+      if (!window.confirm(`바코드 ${barcode}는 체크숫자가 맞지 않습니다 (오타일 수 있음).\n그래도 저장할까요?`)) return;
+    }
+    edit.saving = true;
+    el.save.disabled = true;
+    try {
+      const r = await repo.updateProduct(p.id, { name, barcode });
+      el.dialog.close();
+      await ctx.refreshAll();
+      toast(
+        r.inventoryUpdated > 0
+          ? `'${r.product.name}'(으)로 저장 · 재고 ${r.inventoryUpdated}건도 함께 바뀌었습니다`
+          : `'${r.product.name}'(으)로 저장했습니다`,
+        { type: 'success' },
+      );
+    } catch (err) {
+      if (err?.code === 'CONFLICT' || err?.code === 'INVALID_INPUT') setHint(err.message, 'error');
+      else handleError(err);
+    } finally {
+      edit.saving = false;
+      el.save.disabled = false;
+    }
+  }
+
+  /* ---------------- 삭제 ---------------- */
+
+  async function onDelete(p) {
+    const s = stockMap().get(p.id);
+    if (s) {
+      // 재고가 남은 제품은 지우지 않는다 (재고를 먼저 폐기/완료)
+      toast(`'${p.name}' 재고 ${s.items}건이 남아 있어 삭제할 수 없습니다. 먼저 폐기/완료해 주세요.`, {
+        type: 'error',
+        action: '재고 보기',
+        onAction: () => ctx.showTab('inventory'),
+      });
+      return;
+    }
+    if (!window.confirm(`'${p.name}'을(를) 제품 목록에서 삭제할까요?\n(다음에 이 바코드를 찍으면 처음 보는 상품으로 나옵니다)`)) return;
+    try {
+      await repo.deleteProduct(p.id);
+      await ctx.refreshAll();
+      toast(`'${p.name}' 삭제했습니다`, { type: 'success' });
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  /* ---------------- 이벤트 ---------------- */
+
+  el.search.addEventListener('input', render);
+  el.list.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    const id = btn.closest('li[data-id]')?.dataset.id;
+    const p = products.find((x) => x.id === id);
+    if (!p) return;
+    if (btn.dataset.action === 'edit') openEdit(p);
+    else if (btn.dataset.action === 'delete') onDelete(p);
+  });
+  el.form.addEventListener('submit', onEditSubmit);
+  el.cancel.addEventListener('click', () => el.dialog.close());
+  el.dialog.addEventListener('click', (e) => {
+    if (e.target === el.dialog) el.dialog.close();
+  });
+  el.dialog.addEventListener('close', () => {
+    edit.product = null;
+    ctx.onDialogClosed?.();
+  });
+
+  return { render };
+}

@@ -9,6 +9,8 @@
 // - 눈금을 탭하면 그 날짜로 이동, ‹ › 는 -1일 / +1일.
 // - 세로로 쓸면 페이지 스크롤 (touch-action: pan-y), 가로로 끌 때만 날짜 조정.
 // - 키보드: ←/→ ±1일, PageUp/PageDown ±7일, Home 오늘.
+// - 하한선(getMin, 예: 오늘): 그보다 과거로는 움직이지 않는다. 끝에 닿으면 한 번 진동,
+//   ‹ 버튼 비활성, 과거 눈금은 흐리게 + 탭해도 무반응.
 //
 // 저장소·화면의 다른 부분과는 독립된 부품이다. 값이 바뀌면 onChange(iso)만 알린다.
 
@@ -23,10 +25,17 @@ const DRAG_THRESHOLD = 6; // 이만큼 움직여야 끌기로 본다 (그보다 
  * @param {object} opts
  * @param {(iso: string) => void} opts.onChange 사용자가 날짜를 바꿨을 때
  * @param {() => string} [opts.getToday] 오늘 날짜 (테스트·자정 넘김 대응)
+ * @param {() => string|null} [opts.getMin] 하한 날짜 (이보다 과거로 못 감). null이면 제한 없음
  * @param {number} [opts.stepPx] 눈금 간격(px)
  */
-export function createDateDial(root, { onChange, getToday = todayISO, stepPx = 34 } = {}) {
+export function createDateDial(root, { onChange, getToday = todayISO, getMin = null, stepPx = 34 } = {}) {
   let value = getToday();
+  const minDate = () => getMin?.() ?? null;
+  /** 하한선 아래면 하한선으로 */
+  const clamp = (iso) => {
+    const min = minDate();
+    return min && iso < min ? min : iso;
+  };
 
   root.classList.add('date-dial');
   root.style.setProperty('--dial-step', `${stepPx}px`);
@@ -58,6 +67,14 @@ export function createDateDial(root, { onChange, getToday = todayISO, stepPx = 3
     return b;
   }
 
+  /** 하한선에 닿았음을 손끝으로 알림 (끌기 한 번에 한 번만) */
+  let bumped = false;
+  function bump() {
+    if (bumped) return;
+    bumped = true;
+    vibrate([0, 25]);
+  }
+
   /* ---------------- 그리기 ---------------- */
 
   function render() {
@@ -74,6 +91,8 @@ export function createDateDial(root, { onChange, getToday = todayISO, stepPx = 3
       if (i === 0) cell.classList.add('is-center');
       if (iso === today) cell.classList.add('is-today');
       if (iso < today) cell.classList.add('is-past');
+      const min = minDate();
+      if (min && iso < min) cell.classList.add('is-disabled');
       if (wd === '토') cell.classList.add('is-sat');
       if (wd === '일') cell.classList.add('is-sun');
 
@@ -92,6 +111,8 @@ export function createDateDial(root, { onChange, getToday = todayISO, stepPx = 3
       cells.push(cell);
     }
     track.replaceChildren(...cells);
+    const min = minDate();
+    prevBtn.disabled = Boolean(min) && value <= min;
     const days = daysBetween(today, value);
     windowEl.setAttribute('aria-valuenow', String(days));
     windowEl.setAttribute('aria-valuetext', `${value} ${wd(value)}요일, ${days === 0 ? '오늘' : ddayLabel(days)}`);
@@ -104,9 +125,14 @@ export function createDateDial(root, { onChange, getToday = todayISO, stepPx = 3
     track.style.transform = `translateX(${px}px)`;
   }
 
-  /** 사용자가 바꾼 값 반영 + 알림 */
+  /** 사용자가 바꾼 값 반영 + 알림 (하한선 아래로는 못 감) */
   function commit(iso, { haptic = true } = {}) {
-    if (!isValidISODate(iso) || iso === value) return;
+    if (!isValidISODate(iso)) return;
+    if (clamp(iso) !== iso) {
+      bump();
+      iso = clamp(iso);
+    }
+    if (iso === value) return;
     value = iso;
     render();
     if (haptic) vibrate(8);
@@ -120,6 +146,7 @@ export function createDateDial(root, { onChange, getToday = todayISO, stepPx = 3
   windowEl.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     drag = { id: e.pointerId, startX: e.clientX, startValue: value, moved: false, downTarget: e.target };
+    bumped = false;
     try {
       windowEl.setPointerCapture(e.pointerId);
     } catch {
@@ -137,10 +164,16 @@ export function createDateDial(root, { onChange, getToday = todayISO, stepPx = 3
     }
     // 왼쪽으로 끌면(dx < 0) 날짜 증가
     const steps = Math.round(-dx / stepPx);
-    const next = addDays(drag.startValue, steps);
+    const wanted = addDays(drag.startValue, steps);
+    const next = clamp(wanted);
+    if (next !== wanted) bump();
     if (next !== value) commit(next);
-    // 다음 칸으로 넘어가기 전까지의 남은 거리만큼 눈금을 손가락에 붙여 움직인다
-    setOffset(dx + steps * stepPx);
+    // 다음 칸으로 넘어가기 전까지의 남은 거리만큼 눈금을 손가락에 붙여 움직인다.
+    // 하한선에 막힌 경우엔 살짝만 늘어나게 (고무줄 느낌)
+    const moved = daysBetween(drag.startValue, value);
+    let residual = dx + moved * stepPx;
+    if (next !== wanted) residual = Math.min(residual, stepPx * 0.3);
+    setOffset(residual);
   });
 
   function endDrag(e, cancelled) {
@@ -152,7 +185,7 @@ export function createDateDial(root, { onChange, getToday = todayISO, stepPx = 3
     if (!moved && !cancelled) {
       // 탭: 누른 눈금 날짜로 이동
       const cell = downTarget?.closest?.('.dial-cell');
-      if (cell) commit(cell.dataset.date);
+      if (cell && !cell.classList.contains('is-disabled')) commit(cell.dataset.date);
     }
   }
   windowEl.addEventListener('pointerup', (e) => endDrag(e, false));
@@ -174,7 +207,11 @@ export function createDateDial(root, { onChange, getToday = todayISO, stepPx = 3
   render();
 
   return {
-    /** 바깥에서 값 맞추기 (입력칸·버튼으로 바뀐 경우). onChange는 부르지 않는다. */
+    /**
+     * 바깥에서 값 맞추기 (입력칸·버튼으로 바뀐 경우). onChange는 부르지 않는다.
+     * (이미 만료된 재고를 수정할 때처럼 하한선보다 과거 값도 보여 줄 수는 있다.
+     *  사용자가 다이얼을 움직이면 그때부터 하한선이 적용된다)
+     */
     setValue(iso) {
       if (!isValidISODate(iso) || iso === value) return;
       value = iso;

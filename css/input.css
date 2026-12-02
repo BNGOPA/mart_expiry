@@ -7,6 +7,7 @@
   :root {
     color-scheme: light;
     --header-h: calc(3.5rem + env(safe-area-inset-top, 0px));
+    --nav-h: 4rem;
   }
   /* hidden 속성은 항상 숨김 (display 유틸리티보다 우선) */
   [hidden] {
@@ -174,13 +175,59 @@
     clip-path: inset(50%);
   }
 
-  /* 재고 카드 */
+  /* 탭 화면 · 하단 메뉴 */
+  .app-main {
+    padding-bottom: calc(var(--nav-h) + 1.5rem);
+  }
+  .bottom-nav {
+    @apply fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .nav-btn {
+    @apply flex h-16 select-none flex-col items-center justify-center gap-0.5 text-xs font-semibold text-slate-500 active:bg-slate-100;
+  }
+  .nav-btn.is-active {
+    @apply text-blue-700;
+  }
+  .nav-btn.is-active svg {
+    @apply rounded-full bg-blue-100 px-3;
+    width: 3.25rem;
+  }
+  /* 화면 키보드가 올라오면 하단 메뉴 숨김 (입력 공간 확보) */
+  body.keyboard-open .bottom-nav {
+    display: none;
+  }
+  body.keyboard-open .app-main {
+    padding-bottom: 1.5rem;
+  }
+
+  /* 요약 현황판 카드 */
+  .summary-card {
+    @apply btn flex-col items-start rounded-2xl border p-3 text-left shadow-sm;
+  }
+  .summary-card.is-empty {
+    @apply opacity-50;
+  }
+
+  /* 재고 현황 */
   .inv-section {
     scroll-margin-top: calc(var(--header-h) + 0.25rem);
   }
   .section-head {
-    @apply sticky z-10 -mx-4 mb-2 flex items-center gap-2 bg-slate-100/95 px-4 py-2 text-sm font-bold backdrop-blur;
+    @apply sticky z-10 -mx-4 mb-2 flex w-[calc(100%+2rem)] items-center gap-2 bg-slate-100/95 px-4 py-2.5 text-left text-sm font-bold backdrop-blur;
     top: var(--header-h);
+  }
+  .section-toggle:disabled {
+    @apply opacity-60;
+  }
+  .section-toggle .chevron {
+    @apply inline-block w-4 text-center text-base leading-none text-slate-400 transition-transform;
+  }
+  .section-toggle[aria-expanded='false'] .chevron {
+    transform: rotate(-90deg);
+  }
+  .section-toggle:disabled .chevron {
+    visibility: hidden;
   }
   .inv-card {
     @apply rounded-xl border-l-4 p-3 shadow-sm;
@@ -188,26 +235,28 @@
   .badge {
     @apply mt-0.5 inline-flex h-7 shrink-0 items-center rounded-lg px-2 text-sm font-bold tabular-nums;
   }
+  .btn-edit {
+    @apply btn h-10 border border-blue-200 bg-blue-50 px-3 text-sm text-blue-700 active:bg-blue-100;
+  }
   .btn-remove {
-    @apply btn h-9 shrink-0 border border-slate-300 bg-white px-3 text-sm text-slate-700 active:bg-slate-100;
+    @apply btn h-10 border border-slate-300 bg-white px-3 text-sm text-slate-700 active:bg-slate-100;
   }
   .qty-display {
-    @apply min-w-[3.5rem] text-center text-xl font-bold tabular-nums;
-  }
-  .summary-chip {
-    @apply btn h-8 rounded-full px-3 text-xs;
+    @apply min-w-[3rem] text-right text-xl font-bold tabular-nums;
   }
 
-  /* 빠른 스캔 버튼 */
-  .fab {
-    @apply btn fixed right-4 z-30 h-14 w-14 rounded-full bg-blue-600 text-white shadow-lg active:bg-blue-700;
-    bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+  /* 제품 관리 */
+  .product-item {
+    @apply flex items-center gap-3 rounded-xl bg-white p-3 shadow-sm;
   }
 
-  /* 토스트 */
+  /* 토스트 (하단 메뉴 위) */
   .toast {
     @apply fixed left-1/2 z-40 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center gap-3 rounded-xl bg-slate-900 px-4 py-3 text-sm text-white shadow-xl;
-    bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+    bottom: calc(var(--nav-h) + 0.75rem + env(safe-area-inset-bottom, 0px));
+  }
+  body.keyboard-open .toast {
+    bottom: 0.75rem;
   }
   .toast[data-type='success'] {
     @apply bg-emerald-700;
@@ -219,9 +268,10 @@
     @apply btn h-9 shrink-0 rounded-lg bg-white/15 px-3 text-sm text-white active:bg-white/25;
   }
 
-  /* 설정 시트 (아래에서 올라오는 창) */
+  /* 아래에서 올라오는 창 (설정·수정) */
   .sheet {
-    @apply w-full max-w-md rounded-t-2xl bg-white p-5 text-slate-900 shadow-2xl;
+    @apply w-full max-w-md overflow-y-auto rounded-t-2xl bg-white p-5 text-slate-900 shadow-2xl;
+    max-height: 92dvh;
     margin: auto auto 0;
     padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
   }

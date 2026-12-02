@@ -46,6 +46,9 @@ test('모든 메서드는 Promise 를 반환한다', () => {
     adjustQuantity: ['x', 1],
     removeInventory: ['x'],
     restoreInventory: [null],
+    updateInventory: ['x', {}],
+    updateProduct: ['x', {}],
+    deleteProduct: ['x'],
     exportAll: [],
     importAll: [{}],
   };
@@ -257,4 +260,79 @@ test('잘못된 백업은 거부하고 기존 데이터 보존', async () => {
     await rejectsCode(repo.importAll(b), 'INVALID_BACKUP');
   }
   assert.deepEqual(await repo.listInventory(), snapshot);
+});
+
+test('재고 수정: 수량·유통기한 변경', async () => {
+  const { item } = await repo.registerStock({ name: '콜라', expiryDate: '2026-12-10', quantity: 3 });
+  const r = await repo.updateInventory(item.id, { quantity: 8, expiryDate: '2026-12-12' });
+  assert.equal(r.merged, false);
+  assert.equal(r.removedId, null);
+  assert.equal(r.item.id, item.id);
+  assert.equal(r.item.quantity, 8);
+  assert.equal(r.item.expiryDate, '2026-12-12');
+  assert.deepEqual(await repo.listInventory(), [r.item]);
+  // 일부만 바꾸기
+  assert.equal((await repo.updateInventory(item.id, { quantity: 2 })).item.expiryDate, '2026-12-12');
+  await rejectsCode(repo.updateInventory(item.id, { quantity: 0 }), 'INVALID_INPUT');
+  await rejectsCode(repo.updateInventory(item.id, { expiryDate: '2026-02-30' }), 'INVALID_INPUT');
+  await rejectsCode(repo.updateInventory('없음', { quantity: 1 }), 'NOT_FOUND');
+});
+
+test('재고 수정: 같은 상품·같은 유통기한과 겹치면 합치기', async () => {
+  const a = (await repo.registerStock({ barcode: '1', name: '우유', expiryDate: '2026-12-10', quantity: 2 })).item;
+  const b = (await repo.registerStock({ barcode: '1', name: '우유', expiryDate: '2026-12-12', quantity: 5 })).item;
+  await repo.registerStock({ name: '다른 상품', expiryDate: '2026-12-12', quantity: 1 });
+  const r = await repo.updateInventory(a.id, { quantity: 3, expiryDate: '2026-12-12' });
+  assert.equal(r.merged, true);
+  assert.equal(r.removedId, a.id);
+  assert.equal(r.item.id, b.id);
+  assert.equal(r.item.quantity, 8);
+  const list = await repo.listInventory();
+  assert.equal(list.length, 2, '우유는 한 줄, 다른 상품은 그대로');
+  assert.equal(list.find((i) => i.productName === '우유').quantity, 8);
+});
+
+test('제품 수정: 이름 변경 시 재고 이름도 함께', async () => {
+  const r1 = await repo.registerStock({ barcode: '880', name: '비비고)고기만두', expiryDate: '2026-12-10', quantity: 1 });
+  await repo.registerStock({ barcode: '880', name: '비비고)고기만두', expiryDate: '2026-12-20', quantity: 2 });
+  await repo.registerStock({ name: '삼립)단팥호빵', expiryDate: '2026-12-10', quantity: 1 });
+  const r = await repo.updateProduct(r1.product.id, { name: '비비고)왕교자' });
+  assert.equal(r.inventoryUpdated, 2);
+  assert.equal(r.product.name, '비비고)왕교자');
+  const names = (await repo.listInventory()).map((i) => i.productName).sort();
+  assert.deepEqual(names, ['비비고)왕교자', '비비고)왕교자', '삼립)단팥호빵']);
+  assert.equal((await repo.getProductByBarcode('880')).name, '비비고)왕교자');
+  await rejectsCode(repo.updateProduct(r1.product.id, { name: '  ' }), 'INVALID_INPUT');
+  await rejectsCode(repo.updateProduct('없음', { name: 'a' }), 'NOT_FOUND');
+});
+
+test('제품 수정: 바코드 변경·삭제, 다른 제품 바코드와 중복이면 CONFLICT', async () => {
+  const a = (await repo.registerStock({ barcode: '111', name: 'A', expiryDate: '2026-12-10', quantity: 1 })).product;
+  const b = (await repo.registerStock({ barcode: '222', name: 'B', expiryDate: '2026-12-10', quantity: 1 })).product;
+  await rejectsCode(repo.updateProduct(a.id, { barcode: '222' }), 'CONFLICT');
+  const r = await repo.updateProduct(a.id, { barcode: '333' });
+  assert.equal(r.product.barcode, '333');
+  assert.equal((await repo.listInventory()).find((i) => i.productId === a.id).barcode, '333');
+  assert.equal(await repo.getProductByBarcode('111'), null);
+  const cleared = await repo.updateProduct(b.id, { barcode: '' });
+  assert.equal(cleared.product.barcode, null, '빈 값 = 바코드 없음');
+});
+
+test('제품 삭제: 재고가 남아 있으면 CONFLICT, 없으면 삭제', async () => {
+  const { product, item } = await repo.registerStock({ name: '두부', expiryDate: '2026-12-10', quantity: 1 });
+  await assert.rejects(repo.deleteProduct(product.id), (e) => e.code === 'CONFLICT' && e.inventoryCount === 1);
+  assert.equal((await repo.listProducts()).length, 1);
+  await repo.removeInventory(item.id);
+  const removed = await repo.deleteProduct(product.id);
+  assert.equal(removed.id, product.id);
+  assert.equal((await repo.listProducts()).length, 0);
+  await rejectsCode(repo.deleteProduct(product.id), 'NOT_FOUND');
+});
+
+test('되돌리기: 그 사이 제품 이름이 바뀌었으면 새 이름으로 복구', async () => {
+  const { product, item } = await repo.registerStock({ name: '우유', expiryDate: '2026-12-10', quantity: 1 });
+  const removed = await repo.removeInventory(item.id);
+  await repo.updateProduct(product.id, { name: '서울우유 1L' });
+  const restored = await repo.restoreInventory(removed);
+  assert.equal(restored.productName, '서울우유 1L');
 });

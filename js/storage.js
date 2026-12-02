@@ -6,6 +6,9 @@
 //  - 반환값은 항상 복사본이다. 받은 객체를 고쳐도 저장된 값은 바뀌지 않는다 (서버 API와 같은 동작).
 //  - 실패하면 StorageError를 throw 한다. err.code 로 원인을 구분한다.
 //
+// Firebase(Firestore) 이관 대비: 메서드 하나 = 한 번에 끝나는(원자적) 작업 하나.
+//   updateProduct → 일괄 쓰기(batch), updateInventory·registerStock → 트랜잭션으로 그대로 옮길 수 있다.
+//
 // 서버 이관 시: 같은 메서드를 가진 createApiRepo(baseUrl)를 만들고
 //              맨 아래 `export const StorageRepo = ...` 한 줄만 바꾼다.
 
@@ -32,6 +35,7 @@ export const ErrorCode = Object.freeze({
   UNAVAILABLE: 'UNAVAILABLE', // localStorage 사용 불가 (차단·사생활 보호 모드 등)
   CORRUPTED_DATA: 'CORRUPTED_DATA', // 저장된 데이터가 깨져 읽을 수 없음
   INVALID_BACKUP: 'INVALID_BACKUP', // 불러온 백업 파일 형식 오류
+  CONFLICT: 'CONFLICT', // 다른 데이터와 충돌 (바코드 중복, 재고가 남은 제품 삭제 등)
 });
 
 export class StorageError extends Error {
@@ -443,9 +447,13 @@ export function createLocalRepo(storage) {
       if (inventory.some((it) => it.id === restored.id)) {
         throw invalid('이미 목록에 있는 재고입니다.');
       }
-      if (!loadProducts().some((p) => p.id === restored.productId)) {
+      const product = loadProducts().find((p) => p.id === restored.productId);
+      if (!product) {
         throw new StorageError(ErrorCode.NOT_FOUND, '상품 사전에 없는 상품입니다.');
       }
+      // 그 사이 제품 관리에서 이름·바코드를 고쳤을 수 있으므로 현재 사전 값으로 맞춘다
+      restored.productName = product.name;
+      restored.barcode = product.barcode;
       const same = inventory.find(
         (it) => it.productId === restored.productId && it.expiryDate === restored.expiryDate,
       );
@@ -460,6 +468,105 @@ export function createLocalRepo(storage) {
       }
       writeLists({ [STORAGE_KEYS.inventory]: inventory });
       return clone(result);
+    },
+
+    /**
+     * 재고 수정 (수정 창): 수량(절대값)과 유통기한.
+     * 유통기한을 바꿔 같은 상품 + 같은 유통기한 재고와 겹치면 그 줄로 합친다.
+     *   → { item: 결과 재고, merged: 합쳤는지, removedId: 합쳐져 사라진 원래 id | null }
+     * (오늘 이전 날짜 금지는 화면에서 거르는 규칙이다. 저장소는 올바른 날짜면 받는다)
+     */
+    async updateInventory(id, { quantity, expiryDate } = {}) {
+      const inventory = loadInventory();
+      const item = inventory.find((it) => it.id === id);
+      if (!item) throw new StorageError(ErrorCode.NOT_FOUND, '해당 재고를 찾을 수 없습니다.');
+      const nextQty = quantity === undefined ? item.quantity : checkQuantity(quantity);
+      const nextExp = expiryDate === undefined ? item.expiryDate : checkExpiry(expiryDate);
+
+      let result = item;
+      let merged = false;
+      let removedId = null;
+      const other =
+        nextExp !== item.expiryDate &&
+        inventory.find((it) => it.id !== id && it.productId === item.productId && it.expiryDate === nextExp);
+      if (other) {
+        const total = other.quantity + nextQty;
+        if (total > QUANTITY_MAX) {
+          throw invalid(`같은 유통기한 재고와 합치면 ${QUANTITY_MAX}개를 넘습니다. (그 재고 ${other.quantity}개)`);
+        }
+        other.quantity = total;
+        inventory.splice(inventory.indexOf(item), 1);
+        result = other;
+        merged = true;
+        removedId = item.id;
+      } else {
+        item.quantity = nextQty;
+        item.expiryDate = nextExp;
+      }
+      writeLists({ [STORAGE_KEYS.inventory]: inventory });
+      return { item: clone(result), merged, removedId };
+    },
+
+    /* ---------------- 제품 관리 ---------------- */
+
+    /**
+     * 제품(상품 사전) 수정. 이름·바코드를 고치면 이 제품의 재고 이름·바코드도 함께 바꾼다.
+     *   → { product, inventoryUpdated: 함께 바뀐 재고 건수 }
+     * 다른 제품이 이미 쓰는 바코드면 CONFLICT.
+     */
+    async updateProduct(id, { name, barcode } = {}) {
+      const products = loadProducts();
+      const product = products.find((p) => p.id === id);
+      if (!product) throw new StorageError(ErrorCode.NOT_FOUND, '해당 제품을 찾을 수 없습니다.');
+      const nextName = name === undefined ? product.name : checkName(name);
+      const nextBarcode = barcode === undefined ? product.barcode : checkBarcode(barcode);
+      const owner = nextBarcode && products.find((p) => p.id !== id && p.barcode === nextBarcode);
+      if (owner) {
+        throw new StorageError(
+          ErrorCode.CONFLICT,
+          `바코드 ${nextBarcode}는 이미 다른 제품(${owner.name})이 쓰고 있습니다.`,
+        );
+      }
+      product.name = nextName;
+      product.barcode = nextBarcode;
+      product.updatedAt = nowISO();
+
+      const inventory = loadInventory();
+      let inventoryUpdated = 0;
+      for (const it of inventory) {
+        if (it.productId !== id) continue;
+        it.productName = nextName;
+        it.barcode = nextBarcode;
+        inventoryUpdated += 1;
+      }
+      writeLists(
+        inventoryUpdated > 0
+          ? { [STORAGE_KEYS.products]: products, [STORAGE_KEYS.inventory]: inventory }
+          : { [STORAGE_KEYS.products]: products },
+      );
+      return { product: clone(product), inventoryUpdated };
+    },
+
+    /**
+     * 제품 삭제. 이 제품의 재고가 남아 있으면 CONFLICT (재고를 먼저 폐기/완료).
+     * 지운 제품을 돌려준다.
+     */
+    async deleteProduct(id) {
+      const products = loadProducts();
+      const idx = products.findIndex((p) => p.id === id);
+      if (idx < 0) throw new StorageError(ErrorCode.NOT_FOUND, '해당 제품을 찾을 수 없습니다.');
+      const stock = loadInventory().filter((it) => it.productId === id);
+      if (stock.length > 0) {
+        const err = new StorageError(
+          ErrorCode.CONFLICT,
+          `재고 ${stock.length}건이 남아 있어 삭제할 수 없습니다. 재고 현황에서 먼저 폐기/완료해 주세요.`,
+        );
+        err.inventoryCount = stock.length;
+        throw err;
+      }
+      const [removed] = products.splice(idx, 1);
+      writeLists({ [STORAGE_KEYS.products]: products });
+      return clone(removed);
     },
 
     /* ---------------- 백업 / 복원 ---------------- */

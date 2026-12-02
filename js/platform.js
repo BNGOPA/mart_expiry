@@ -134,6 +134,37 @@ export function onAppHidden(callback) {
   window.addEventListener('pagehide', callback);
 }
 
+/**
+ * 화면 키보드가 올라왔는지 알려 준다 (하단 탭을 숨겨 입력 공간 확보).
+ * 글자 입력칸에 포커스가 있고, 화면 높이가 평소보다 크게 줄었으면 "열림"으로 본다.
+ * [iOS 대응 지점] 아이폰은 레이아웃 높이 대신 visualViewport만 줄어든다 → 같은 방식으로 동작.
+ */
+export function onVirtualKeyboard(callback) {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  let maxHeight = vv.height;
+  let last = false;
+  const isTextField = (n) =>
+    n instanceof HTMLElement &&
+    (n.tagName === 'TEXTAREA' ||
+      (n.tagName === 'INPUT' && !['button', 'checkbox', 'radio', 'file', 'submit', 'range'].includes(n.type)));
+  const check = () => {
+    maxHeight = Math.max(maxHeight, vv.height);
+    const open = isTextField(document.activeElement) && vv.height < maxHeight * 0.78;
+    if (open !== last) {
+      last = open;
+      callback(open);
+    }
+  };
+  vv.addEventListener('resize', check);
+  window.addEventListener('orientationchange', () => {
+    maxHeight = 0;
+    setTimeout(check, 400);
+  });
+  document.addEventListener('focusin', check);
+  document.addEventListener('focusout', () => setTimeout(check, 50));
+}
+
 let swRegistration = null;
 
 /** 서비스 워커 등록 (오프라인 사용). 새 버전이 활성화되면 onUpdated 호출 */
