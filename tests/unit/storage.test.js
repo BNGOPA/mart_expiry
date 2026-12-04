@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { createLocalRepo, STORAGE_KEYS, LEGACY_KEYS, StorageError } from '../../js/storage.js';
+import { createLocalRepo, STORAGE_KEYS, LEGACY_KEYS, StorageError, DEFAULT_CATEGORY, compareCategory } from '../../js/storage.js';
 
 /** localStorage 와 같은 동작을 하는 가짜 저장소 (용량 제한 흉내 가능) */
 class MemoryStorage {
@@ -45,6 +45,9 @@ test('모든 메서드는 Promise 를 반환한다', () => {
     updateProduct: ['x', {}],
     mergeProducts: ['x', 'y'],
     deleteProduct: ['x'],
+    listCategories: [],
+    updateProductCategory: ['x', '식품'],
+    updateProductCategories: [['x'], '식품'],
     listInventory: [],
     registerStock: [{ name: 'a', expiryDate: '2026-12-05', quantity: 1 }],
     adjustQuantity: ['x', 1],
@@ -72,7 +75,8 @@ test('등록 → 상품 사전 자동 저장, 저장 형식에 바코드 없음 
   const rawI = JSON.parse(mem.getItem(STORAGE_KEYS.inventory));
   assert.deepEqual(Object.keys(rawI[0]).sort(), ['createdAt', 'expiryDate', 'id', 'productId', 'productName', 'quantity']);
   const rawP = JSON.parse(mem.getItem(STORAGE_KEYS.products));
-  assert.deepEqual(Object.keys(rawP[0]).sort(), ['id', 'name', 'updatedAt']);
+  assert.deepEqual(Object.keys(rawP[0]).sort(), ['category', 'id', 'name', 'updatedAt']);
+  assert.equal(rawP[0].category, '식품', '새 상품은 자동으로 식품');
   assert.equal(mem.getItem(LEGACY_KEYS.inventory), null, 'v1 키에는 쓰지 않음');
 });
 
@@ -238,6 +242,105 @@ test('localStorage 접근 불가 시 UNAVAILABLE', async () => {
   await rejectsCode(createLocalRepo(blocked).listInventory(), 'UNAVAILABLE');
 });
 
+/* ---------------- 카테고리 ---------------- */
+
+test('카테고리 기본값은 식품, 같은 상품을 다시 등록해도 바뀐 카테고리는 유지', async () => {
+  assert.equal(DEFAULT_CATEGORY, '식품');
+  const { product } = await reg('비비고)고기만두', '2026-12-05');
+  assert.equal(product.category, '식품');
+  assert.equal((await repo.upsertProduct({ name: '빙그레)바나나우유' })).category, '식품');
+  await repo.updateProductCategory(product.id, '냉동');
+  const again = await reg('비비고)고기만두', '2026-12-07');
+  assert.equal(again.product.category, '냉동', '재등록이 카테고리를 덮어쓰지 않음');
+});
+
+test('카테고리가 없는 예전 v2 데이터: 처음 읽을 때 식품으로 채워 저장, 다른 값은 그대로', async () => {
+  const oldProducts = [
+    { id: 'p1', name: '신라면', updatedAt: '2026-12-01T00:00:00.000Z' },
+    { id: 'p2', name: '두부', category: '', updatedAt: '2026-12-02T00:00:00.000Z' },
+    { id: 'p3', name: '콜라', category: '음료', updatedAt: '2026-12-03T00:00:00.000Z' },
+  ];
+  const oldInventory = [
+    { id: 'i1', productId: 'p1', productName: '신라면', expiryDate: '2026-12-10', quantity: 2, createdAt: '2026-12-01T00:00:00.000Z' },
+  ];
+  mem = new MemoryStorage({
+    [STORAGE_KEYS.products]: JSON.stringify(oldProducts),
+    [STORAGE_KEYS.inventory]: JSON.stringify(oldInventory),
+  });
+  repo = createLocalRepo(mem);
+  const inv = await repo.listInventory(); // 앱 시작 때처럼 재고를 먼저 읽어도 보정된다
+  assert.equal(inv.length, 1);
+  const raw = JSON.parse(mem.getItem(STORAGE_KEYS.products));
+  assert.deepEqual(raw.map((p) => [p.id, p.name, p.category, p.updatedAt]), [
+    ['p1', '신라면', '식품', '2026-12-01T00:00:00.000Z'],
+    ['p2', '두부', '식품', '2026-12-02T00:00:00.000Z'],
+    ['p3', '콜라', '음료', '2026-12-03T00:00:00.000Z'],
+  ]);
+  assert.equal(mem.getItem(STORAGE_KEYS.inventory), JSON.stringify(oldInventory), '재고는 손대지 않음');
+});
+
+test('카테고리 보정 저장에 실패해도 읽기는 식품으로 동작, 다음 저장 때 함께 기록', async () => {
+  mem = new MemoryStorage({
+    [STORAGE_KEYS.products]: JSON.stringify([{ id: 'p1', name: '신라면', updatedAt: '2026-12-01T00:00:00.000Z' }]),
+  });
+  mem.failOnKey = STORAGE_KEYS.products;
+  repo = createLocalRepo(mem);
+  assert.deepEqual((await repo.listProducts()).map((p) => p.category), ['식품']);
+  assert.equal(JSON.parse(mem.getItem(STORAGE_KEYS.products))[0].category, undefined, '아직 저장 못 함');
+  mem.failOnKey = null;
+  await repo.upsertProduct({ name: '두부' });
+  assert.deepEqual(JSON.parse(mem.getItem(STORAGE_KEYS.products)).map((p) => p.category), ['식품', '식품']);
+});
+
+test('카테고리 변경: 1개·일괄, 잘못된 값 거부, 없는 제품이면 아무것도 안 바꿈, 최근 사용 순서는 그대로', async () => {
+  const a = (await reg('신라면', '2026-12-05')).product;
+  const b = (await reg('콜라', '2026-12-06')).product;
+  const c = (await reg('사이다', '2026-12-07')).product;
+
+  const one = await repo.updateProductCategory(a.id, '  라면  류 ');
+  assert.equal(one.category, '라면 류', '공백 정리');
+  assert.equal(one.updatedAt, a.updatedAt, '최근 사용 순서(updatedAt)는 바꾸지 않음');
+
+  const many = await repo.updateProductCategories([b.id, c.id, b.id], '음료');
+  assert.equal(many.changed, 2);
+  assert.deepEqual(many.products.map((p) => p.category), ['음료', '음료']);
+  assert.equal((await repo.updateProductCategories([b.id], '음료')).changed, 0, '이미 같은 카테고리');
+
+  const before = mem.getItem(STORAGE_KEYS.products);
+  await rejectsCode(repo.updateProductCategories([a.id, '없음'], '냉동'), 'NOT_FOUND');
+  await rejectsCode(repo.updateProductCategories([], '냉동'), 'INVALID_INPUT');
+  await rejectsCode(repo.updateProductCategory(a.id, '   '), 'INVALID_INPUT');
+  await rejectsCode(repo.updateProductCategory(a.id, '가'.repeat(21)), 'INVALID_INPUT');
+  await rejectsCode(repo.updateProductCategory('없음', '냉동'), 'NOT_FOUND');
+  assert.equal(mem.getItem(STORAGE_KEYS.products), before, '실패하면 그대로');
+
+  // 재고는 제품의 카테고리를 따른다 (재고에는 카테고리를 저장하지 않음)
+  for (const it of await repo.listInventory()) assert.equal('category' in it, false);
+});
+
+test('카테고리 목록: 쓰는 중인 카테고리와 제품 수, 식품이 맨 앞', async () => {
+  assert.deepEqual(await repo.listCategories(), []);
+  const ids = [];
+  for (const n of ['신라면', '콜라', '사이다', '새우깡']) ids.push((await reg(n, '2026-12-05')).product.id);
+  await repo.updateProductCategories([ids[1], ids[2]], '음료');
+  await repo.updateProductCategory(ids[3], '과자');
+  assert.deepEqual(await repo.listCategories(), [
+    { name: '식품', productCount: 1 },
+    { name: '과자', productCount: 1 },
+    { name: '음료', productCount: 2 },
+  ]);
+  assert.deepEqual(['음료', '식품', '과자'].sort(compareCategory), ['식품', '과자', '음료']);
+});
+
+test('이름 수정·제품 합치기 후에도 카테고리 유지 (합치면 남는 제품의 카테고리)', async () => {
+  const a = (await reg('신라면', '2026-12-05')).product;
+  const b = (await reg('신라면 큰사발', '2026-12-06')).product;
+  await repo.updateProductCategory(a.id, '라면');
+  assert.equal((await repo.updateProduct(a.id, { name: '농심)신라면' })).product.category, '라면');
+  const merged = await repo.mergeProducts(a.id, b.id);
+  assert.equal(merged.product.category, '식품');
+});
+
 /* ---------------- v1 → v2 자동 변환 ---------------- */
 
 const V1_PRODUCTS = [
@@ -263,6 +366,7 @@ test('v1 데이터 자동 변환: 바코드 제거, 같은 이름 제품 합치�
   const products = await repo.listProducts();
   assert.deepEqual(products.map((p) => [p.id, p.name]).sort(), [['p2', '신라면'], ['p3', '두부']].sort(), '최근 쓴 제품(p2)을 남김');
   for (const p of products) assert.equal('barcode' in p, false);
+  for (const p of products) assert.equal(p.category, '식품', 'v1 데이터도 식품');
 
   const inv = await repo.listInventory();
   assert.deepEqual(inv.map((i) => [i.id, i.productId, i.expiryDate, i.quantity]), [
@@ -294,6 +398,7 @@ test('백업 내보내기(v2) → 불러오기 왕복', async () => {
   assert.equal(backup.schemaVersion, 2);
   assert.equal(backup.products.length, 2);
   for (const p of backup.products) assert.equal('barcode' in p, false);
+  for (const p of backup.products) assert.equal(p.category, '식품', '백업에 카테고리 포함');
 
   const other = createLocalRepo(new MemoryStorage());
   await other.registerStock({ name: '지워질 데이터', expiryDate: '2026-12-01', quantity: 1 });
@@ -309,6 +414,25 @@ test('예전(v1, 바코드 포함) 백업도 불러오기 가능: 바코드 제�
   const inv = await repo.listInventory();
   assert.equal(inv.find((i) => i.expiryDate === '2026-12-10').quantity, 5);
   for (const i of inv) assert.equal('barcode' in i, false);
+  assert.deepEqual((await repo.listProducts()).map((p) => p.category), ['식품', '식품']);
+});
+
+test('카테고리가 없는 예전 v2 백업(0.4.0)은 식품으로, 카테고리가 있는 백업은 그대로 불러오기', async () => {
+  await reg('신라면', '2026-12-10');
+  await reg('콜라', '2026-12-11');
+  const backup = await repo.exportAll();
+  await repo.updateProductCategory(backup.products.find((p) => p.name === '콜라').id, '음료');
+  const withCategory = await repo.exportAll();
+
+  const old = JSON.parse(JSON.stringify(backup));
+  for (const p of old.products) delete p.category;
+  const other = createLocalRepo(new MemoryStorage());
+  await other.importAll(old);
+  assert.deepEqual((await other.listProducts()).map((p) => p.category), ['식품', '식품']);
+
+  await other.importAll(withCategory);
+  const cats = Object.fromEntries((await other.listProducts()).map((p) => [p.name, p.category]));
+  assert.deepEqual(cats, { 신라면: '식품', 콜라: '음료' });
 });
 
 test('잘못된 백업은 거부하고 기존 데이터 보존', async () => {

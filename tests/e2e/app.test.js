@@ -115,6 +115,30 @@ async function clickCard(name, action) {
   await page.click(`li[data-product="${c.product}"] button[data-action="${action}"]`);
 }
 
+/** 카테고리·품목별 카드 (화면 순서) */
+function catalogCards() {
+  return page.$$eval('#catalog-list li[data-product]', (lis) =>
+    lis.map((li) => ({
+      product: li.dataset.product,
+      name: li.querySelector('p').textContent,
+      category: li.querySelector('.cat-badge').textContent,
+      total: Number(li.querySelector('.qty-value').textContent),
+      lots: [...li.querySelectorAll('.lot-chip')].map((c) => [c.dataset.date, Number(c.dataset.qty)]),
+      buttons: [...li.querySelectorAll('button')].map((b) => b.textContent),
+    })),
+  );
+}
+
+/** 카테고리 필터 버튼: [이름, 상품 수, 눌림] */
+const filterChips = () =>
+  page.$$eval('#catalog-filter button', (bs) =>
+    bs.map((b) => [b.firstChild.textContent, b.querySelector('.filter-count').textContent, b.getAttribute('aria-pressed')]),
+  );
+
+/** 재고 현황 보기 전환: 'expiry' | 'catalog' */
+const viewMode = (m) => page.click(`#inventory-modes [data-mode="${m}"]`);
+const activeMode = () => page.$eval('#inventory-modes [aria-selected="true"]', (b) => b.dataset.mode);
+
 const sectionOpen = () =>
   page.$$eval('#inventory-list .section-toggle', (bs) =>
     Object.fromEntries(bs.map((b) => [b.dataset.toggle, b.getAttribute('aria-expanded') === 'true'])),
@@ -195,6 +219,39 @@ test('예전(v1, 바코드 포함) 데이터 자동 변환: 바코드 삭제, �
   const shin = await p2.$eval('#inventory-list li[data-product]', (li) => li.querySelector('p').textContent);
   assert.equal(shin, '신라면');
   assert.equal(await p2.locator('#inventory-list li[data-product]').count(), 2, '신라면 카드는 하나');
+  await ctx2.close();
+});
+
+test('카테고리가 없는 예전(0.4.0) 데이터: 앱을 열면 모든 제품이 식품으로 자동 보정', async () => {
+  const ctx2 = await browser.newContext({ ...devices['Pixel 7'] });
+  const p2 = await ctx2.newPage();
+  await p2.goto(`${baseUrl}manifest.webmanifest`);
+  await p2.evaluate(
+    ([d5, d9]) => {
+      localStorage.setItem(
+        'martExpiry.v2.products',
+        JSON.stringify([
+          { id: 'p1', name: '빙그레)바나나맛 우유', updatedAt: '2026-12-01T00:00:00.000Z' },
+          { id: 'p2', name: '두부', updatedAt: '2026-12-02T00:00:00.000Z' },
+        ]),
+      );
+      localStorage.setItem(
+        'martExpiry.v2.inventory',
+        JSON.stringify([
+          { id: 'i1', productId: 'p1', productName: '빙그레)바나나맛 우유', expiryDate: d5, quantity: 2, createdAt: '2026-12-01T00:00:00.000Z' },
+          { id: 'i2', productId: 'p2', productName: '두부', expiryDate: d9, quantity: 1, createdAt: '2026-12-02T00:00:00.000Z' },
+        ]),
+      );
+    },
+    [day(5), day(9)],
+  );
+  await p2.goto(baseUrl);
+  await p2.waitForSelector('html[data-ready="true"]');
+  const stored = await p2.evaluate(() => JSON.parse(localStorage.getItem('martExpiry.v2.products')));
+  assert.deepEqual(stored.map((p) => [p.name, p.category]), [['빙그레)바나나맛 우유', '식품'], ['두부', '식품']]);
+  await p2.click('#bottom-nav button[data-tab="inventory"]');
+  await p2.click('#inventory-modes [data-mode="catalog"]');
+  assert.deepEqual(await p2.$$eval('#catalog-list .cat-badge', (bs) => bs.map((b) => b.textContent)), ['식품', '식품']);
   await ctx2.close();
 });
 
@@ -412,6 +469,140 @@ test('[폐기/완료] 유통기한 1개: 지금처럼 바로 처리 + 되돌리�
   assert.ok(await cardBy('서울우유 1L'));
 });
 
+/* ---------------- 재고 현황: 검색 · 카테고리·품목별 ---------------- */
+
+test('재고 현황 검색: 초성·부분 일치로 바로 걸러짐, 접힌 여유 구역 자동 펼침, 지우면 원래대로', async () => {
+  await tab('inventory');
+  assert.equal(await activeMode(), 'expiry', '기본은 유통기한별');
+  if ((await sectionOpen()).ok) await page.click('#inventory-list .section-toggle[data-toggle="ok"]');
+  assert.equal((await sectionOpen()).ok, false, '여유 구역 접힘');
+  assert.deepEqual((await cards()).map((c) => c.name), ['서울우유 1L', '진라면', '신라면', '비비고)고기만두']);
+
+  await page.fill('#inventory-search', 'ㅅㄹㅁ');
+  let list = await cards();
+  assert.deepEqual(list.map((c) => [c.name, c.section, c.visible]), [['신라면', 'sec-ok', true]], '접힌 구역도 자동으로 펼쳐 보여 줌');
+  assert.equal(await page.textContent('#inventory-list li mark'), '신라면', '맞는 부분 표시');
+  assert.equal(await page.textContent('#inventory-total'), '검색 결과 1개 / 전체 4개');
+  assert.equal(await page.isVisible('#sec-today'), false, '결과 없는 구역은 숨김');
+  assert.equal(await page.isVisible('#inventory-search-clear'), true);
+
+  await page.fill('#inventory-search', '라면');
+  assert.deepEqual((await cards()).map((c) => c.name), ['진라면', '신라면']);
+  await page.fill('#inventory-search', 'ㄱㄱ');
+  assert.deepEqual((await cards()).map((c) => [c.name, c.total]), [['비비고)고기만두', 4]]);
+
+  await page.fill('#inventory-search', '없는상품');
+  assert.equal((await cards()).length, 0);
+  assert.equal(await page.textContent('#inventory-noresult'), "'없는상품' 검색 결과가 없습니다.");
+  assert.equal(await page.isVisible('#inventory-noresult'), true);
+
+  await page.click('#inventory-search-clear');
+  assert.equal(await page.inputValue('#inventory-search'), '');
+  list = await cards();
+  assert.equal(list.length, 4);
+  assert.equal((await sectionOpen()).ok, false, '검색어를 지우면 원래 접힘 상태로');
+  assert.equal(await page.textContent('#inventory-total'), '상품 4개');
+  assert.equal(await page.isVisible('#inventory-noresult'), false);
+});
+
+test('카테고리·품목별: 전체·식품 필터, 상품명 가나다순, 카테고리 배지·총 수량·날짜별 수량, 검색어는 두 보기가 같이 씀', async () => {
+  await viewMode('catalog');
+  assert.equal(await activeMode(), 'catalog');
+  assert.equal(await page.isVisible('#inventory-list'), false);
+  assert.equal(await page.isVisible('#inventory-catalog'), true);
+  assert.deepEqual(await filterChips(), [
+    ['전체', '4', 'true'],
+    ['식품', '4', 'false'],
+  ]);
+  const list = await catalogCards();
+  assert.deepEqual(
+    list.map((c) => [c.category, c.name, c.total]),
+    [
+      ['식품', '비비고)고기만두', 4],
+      ['식품', '서울우유 1L', 1],
+      ['식품', '신라면', 7],
+      ['식품', '진라면', 3],
+    ],
+    '가나다순',
+  );
+  assert.deepEqual(list.find((c) => c.name === '진라면').lots, [[day(4), 1], [day(6), 2]]);
+  assert.deepEqual(list[0].buttons, ['수정', '폐기/완료']);
+
+  await page.click('#catalog-filter button[data-category="식품"]');
+  assert.deepEqual((await filterChips()).map((c) => c[2]), ['false', 'true']);
+  assert.equal((await catalogCards()).length, 4);
+
+  await page.fill('#inventory-search', 'ㅈㄹㅁ');
+  assert.deepEqual((await catalogCards()).map((c) => c.name), ['진라면']);
+  assert.deepEqual((await filterChips()).map((c) => c.slice(0, 2)), [['전체', '1'], ['식품', '1']]);
+  await viewMode('expiry');
+  assert.deepEqual((await cards()).map((c) => c.name), ['진라면'], '유통기한별로 바꿔도 같은 검색어');
+  await viewMode('catalog');
+  assert.equal(await page.inputValue('#inventory-search'), 'ㅈㄹㅁ');
+  await page.click('#inventory-search-clear');
+  assert.equal((await catalogCards()).length, 4);
+});
+
+test('카테고리·품목별: [수정]·[폐기/완료]는 유통기한별과 같은 동작 (여러 날짜 → 고르기 창, 되돌리기)', async () => {
+  const card = async (name) => (await catalogCards()).find((c) => c.name === name);
+  const click = async (name, action) =>
+    page.click(`#catalog-list li[data-product="${(await card(name)).product}"] button[data-action="${action}"]`);
+
+  // 여러 날짜 [수정] → 고르기 창
+  await click('진라면', 'edit');
+  await page.waitForSelector('#inv-edit-dialog[open]');
+  assert.equal(await page.isVisible('#inv-pick-step'), true);
+  assert.equal((await sheetRows('inv-pick-list')).length, 2);
+  await page.click('#inv-pick-close');
+
+  // 날짜 1개 [수정] → 바로 수정 폼, 저장하면 카드 수량 바뀜
+  await click('비비고)고기만두', 'edit');
+  await page.waitForSelector('#inv-edit-dialog[open]');
+  assert.equal(await page.isVisible('#inv-edit-form'), true);
+  await page.click('#inv-edit-qty-controls button[data-qty="1"]');
+  await page.click('#inv-edit-save');
+  await waitToast('비비고)고기만두 수정');
+  assert.equal((await card('비비고)고기만두')).total, 5);
+  await click('비비고)고기만두', 'edit');
+  await page.click('#inv-edit-qty-controls button[data-qty="-1"]');
+  await page.click('#inv-edit-save');
+  await page.waitForFunction(() => !document.getElementById('inv-edit-dialog').open);
+  await page.waitForFunction(() => [...document.querySelectorAll('#catalog-list li')].some((li) => li.textContent.includes('고기만두') && li.querySelector('.qty-value').textContent === '4'));
+
+  // 여러 날짜 [폐기/완료] → 선택 창에서 한 항목 처리 → 창 유지, 카드 수량 즉시 반영, 되돌리기
+  await click('진라면', 'remove');
+  await page.waitForSelector('#inv-remove-dialog[open]');
+  await page.click(`#inv-remove-list .pick-row:has-text("${short(day(4))}") button[data-remove-id]`);
+  await waitToast(`진라면 ${day(4)} 1개 폐기/완료 처리`);
+  await page.waitForFunction(() => document.querySelectorAll('#inv-remove-list .pick-row').length === 1);
+  assert.deepEqual((await card('진라면')).lots, [[day(6), 2]]);
+  await page.click('#toast-action');
+  await waitToast('되돌렸습니다');
+  assert.deepEqual((await card('진라면')).lots, [[day(4), 1], [day(6), 2]]);
+  await page.click('#inv-remove-close');
+
+  // 날짜 1개 [폐기/완료] → 바로 처리 + 되돌리기
+  await click('서울우유 1L', 'remove');
+  await waitToast('서울우유 1L');
+  assert.equal(await card('서울우유 1L'), undefined);
+  await page.click('#toast-action');
+  await waitToast('되돌렸습니다');
+  assert.ok(await card('서울우유 1L'));
+});
+
+test('요약 현황판에서 넘어오면: 유통기한별로 바꾸고 검색어 지우고 해당 구역 펼침', async () => {
+  await page.fill('#inventory-search', 'ㅅㄹ');
+  assert.equal(await activeMode(), 'catalog');
+  await tab('register');
+  await page.click('#summary-cards [data-section="today"]');
+  assert.equal(await currentTab(), 'inventory');
+  assert.equal(await activeMode(), 'expiry');
+  assert.equal(await page.inputValue('#inventory-search'), '');
+  assert.equal(await page.isVisible('#inventory-list'), true);
+  assert.equal((await sectionOpen()).today, true);
+  assert.equal((await cards()).length, 4);
+});
+
 test('제품 관리: 바코드 표시 없음, 초성 검색, 재고 수량 표시', async () => {
   await tab('products');
   await page.waitForSelector('#product-list li');
@@ -420,6 +611,7 @@ test('제품 관리: 바코드 표시 없음, 초성 검색, 재고 수량 표�
   await page.fill('#product-search', 'ㅅㄹㅁ');
   await page.waitForFunction(() => document.querySelectorAll('#product-list li').length === 1);
   assert.match(await page.textContent('#product-list li'), /재고 총 7개 · 유통기한 1개/);
+  assert.equal(await page.textContent('#product-list li .cat-badge'), '식품', '카테고리 배지');
   assert.equal(await page.$('#prod-edit-barcode'), null);
 });
 
@@ -497,7 +689,7 @@ test('설정: 백업(v2) 내보내기 → 삭제 → 복원', async () => {
   const before = await cards();
   await page.click('#btn-settings');
   await page.waitForSelector('#settings-dialog[open]');
-  assert.match(await page.textContent('#app-info'), /버전 0\.4\.0/);
+  assert.match(await page.textContent('#app-info'), /버전 0\.5\.0/);
   assert.doesNotMatch(await page.textContent('#app-info'), /인식 엔진/);
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('#btn-export')]);
   const backupPath = join(workDir, download.suggestedFilename());
@@ -505,6 +697,7 @@ test('설정: 백업(v2) 내보내기 → 삭제 → 복원', async () => {
   const backup = JSON.parse(await readFile(backupPath, 'utf8'));
   assert.equal(backup.schemaVersion, 2);
   assert.ok(backup.inventory.every((i) => !('barcode' in i)));
+  assert.ok(backup.products.every((p) => p.category === '식품'), '백업에 카테고리 포함');
 
   await page.evaluate(() => localStorage.clear());
   await reload();
@@ -562,6 +755,15 @@ test('스크린샷 (안드로이드 화면 크기)', { skip: !SHOTS }, async () 
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForTimeout(200);
   await page.screenshot({ path: join(SHOTS, '03-inventory.png') });
+  await page.fill('#inventory-search', 'ㅅㅇㄲ');
+  await page.evaluate(() => document.activeElement.blur());
+  await page.screenshot({ path: join(SHOTS, '03b-inventory-search.png') });
+  await page.click('#inventory-search-clear');
+  await page.evaluate(() => document.activeElement.blur());
+  await viewMode('catalog');
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: join(SHOTS, '03c-inventory-catalog.png') });
+  await viewMode('expiry');
   await clickCard('새우깡', 'edit');
   await page.waitForSelector('#inv-edit-dialog[open]');
   await page.screenshot({ path: join(SHOTS, '04-edit-pick.png') });

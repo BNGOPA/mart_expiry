@@ -2,8 +2,8 @@
 //
 // 화면별 코드는 js/views/ 에 있다.
 //   registerView  ① 재고 등록 (홈): 상품명(초성) → 유통기한 → 수량 빠른 등록 + 요약 현황판
-//   inventoryView ② 재고 현황: 같은 상품 묶음 카드, 접이식 목록, 수정·폐기 선택 창
-//   productsView  ③ 제품 관리: 상품 사전 검색·수정·삭제
+//   inventoryView ② 재고 현황: 검색(초성) + [유통기한별 | 카테고리·품목별] 보기, 수정·폐기 선택 창
+//   productsView  ③ 제품 관리: 상품 사전 검색·수정·삭제, 카테고리 배지
 //
 // 규칙: 데이터는 반드시 StorageRepo(js/storage.js)를 통해서만 읽고 쓴다 (localStorage 직접 접근 금지).
 
@@ -25,7 +25,7 @@ import { createRegisterView } from './views/registerView.js';
 import { createInventoryView } from './views/inventoryView.js';
 import { createProductsView } from './views/productsView.js';
 
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.5.0';
 
 const TABS = ['register', 'inventory', 'products'];
 const HOME = 'register';
@@ -33,6 +33,7 @@ const HOME = 'register';
 const app = {
   today: D.todayISO(),
   inventory: [],
+  products: [], // 카테고리 표시용 (재고에는 카테고리가 없고 제품에 있다)
   tab: HOME,
   scroll: {}, // 탭별 스크롤 위치
   updateReady: false,
@@ -47,15 +48,17 @@ const ctx = {
   repo: StorageRepo,
   getToday: () => app.today,
   getInventory: () => app.inventory,
-  /** 재고를 다시 읽고 모든 화면을 갱신 */
+  getProducts: () => app.products,
+  /** 재고·제품을 다시 읽고 모든 화면을 갱신 */
   async refreshAll() {
-    app.inventory = await StorageRepo.listInventory();
+    [app.inventory, app.products] = await Promise.all([StorageRepo.listInventory(), StorageRepo.listProducts()]);
     views.register.render();
     views.inventory.render();
     if (app.tab === 'products') await views.products.render();
   },
   showTab,
   onDialogClosed: () => maybeApplyUpdate(),
+  onSearchCleared: () => maybeApplyUpdate(),
   onRegistered: () => setTimeout(maybeApplyUpdate, 1500), // 등록 알림을 잠깐 보여 준 뒤
 };
 
@@ -182,7 +185,8 @@ async function onImportFile() {
 /* ------------------------------------------------------------------ */
 
 function isBusy() {
-  return Boolean(views.register.isBusy() || document.querySelector('dialog[open]'));
+  // 등록 입력 중, 재고 현황 검색 중(실사), 창이 열려 있을 때는 새로고침하지 않는다
+  return Boolean(views.register.isBusy() || views.inventory.isBusy() || document.querySelector('dialog[open]'));
 }
 
 /** 새 버전이 받아져 있으면, 입력 중이 아닐 때 바로 새로고침해서 적용 */

@@ -192,12 +192,53 @@
   }
 
   /* 재고 현황 */
+  /* --inv-bar-h: 위에 고정된 검색·보기 전환 영역 높이 (inventoryView.js가 실제 높이를 재서 넣는다) */
+  .inv-toolbar {
+    @apply sticky z-20 -mx-4 bg-slate-100/95 px-4 pb-2 pt-2 backdrop-blur;
+    top: var(--header-h);
+  }
+  .search-field {
+    @apply h-11 pl-10 pr-11;
+  }
+  /* 브라우저 기본 ✕ 대신 더 큰 지우기 버튼을 쓴다 */
+  .search-field::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    display: none;
+  }
+  .search-icon {
+    @apply pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400;
+  }
+  .search-clear {
+    @apply btn absolute right-1 top-1/2 h-9 w-9 -translate-y-1/2 rounded-full text-slate-500 active:bg-slate-200;
+  }
+  .segmented {
+    @apply mt-2 grid grid-cols-2 gap-0.5 rounded-xl bg-slate-200 p-0.5;
+  }
+  .segment {
+    @apply btn h-9 rounded-[0.625rem] text-sm text-slate-600;
+  }
+  .segment[aria-selected='true'] {
+    @apply bg-white text-blue-700 shadow-sm;
+  }
+  .filter-chip {
+    @apply btn h-9 rounded-full border border-slate-300 bg-white px-3.5 text-sm text-slate-700 active:bg-slate-100;
+  }
+  .filter-chip[aria-pressed='true'] {
+    @apply border-blue-600 bg-blue-600 text-white;
+  }
+  .filter-count {
+    @apply ml-1 font-medium tabular-nums opacity-75;
+  }
+  /* 카테고리 배지 (상태 색과 겹치지 않게 무채색) */
+  .cat-badge {
+    @apply inline-flex h-6 shrink-0 items-center rounded-md border border-slate-300 bg-slate-50 px-1.5 text-xs font-bold text-slate-600;
+  }
   .inv-section {
-    scroll-margin-top: calc(var(--header-h) + 0.25rem);
+    scroll-margin-top: calc(var(--header-h) + var(--inv-bar-h, 0px) + 0.25rem);
   }
   .section-head {
     @apply sticky z-10 -mx-4 mb-2 flex w-[calc(100%+2rem)] items-center gap-2 bg-slate-100/95 px-4 py-2.5 text-left text-sm font-bold backdrop-blur;
-    top: var(--header-h);
+    top: calc(var(--header-h) + var(--inv-bar-h, 0px));
   }
   .section-toggle:disabled {
     @apply opacity-60;
@@ -225,6 +266,10 @@
   }
   .qty-display {
     @apply min-w-[3rem] text-right text-xl font-bold tabular-nums;
+  }
+  /* 카테고리·품목별 카드: 총 수량 강조 */
+  .qty-strong .qty-value {
+    @apply text-2xl font-extrabold text-blue-700;
   }
 
   /* 재고 카드: 유통기한별 수량 */

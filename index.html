@@ -105,14 +105,56 @@
         </section>
       </div>
 
-      <!-- ② 재고 현황 -->
+      <!-- ② 재고 현황: 검색 + 보기 전환 (유통기한별 / 카테고리·품목별) -->
       <div id="tab-inventory" class="tab-panel pt-3" role="tabpanel" aria-label="재고 현황" hidden>
         <div class="flex items-baseline gap-2 px-0.5">
-          <h2 class="text-base font-bold">재고 현황</h2>
-          <span id="inventory-total" class="text-sm text-slate-500"></span>
-          <span class="ml-auto text-xs text-slate-400">구역 제목을 누르면 접기/펼치기</span>
+          <h2 class="shrink-0 text-base font-bold">재고 현황</h2>
+          <span id="inventory-total" class="whitespace-nowrap text-sm text-slate-500"></span>
+          <span id="inventory-hint" class="ml-auto truncate text-xs text-slate-400">구역 제목을 누르면 접기/펼치기</span>
         </div>
-        <div id="inventory-list"></div>
+
+        <!-- 스크롤해도 위에 고정: 검색창 + 보기 전환 -->
+        <div id="inventory-toolbar" class="inv-toolbar">
+          <div class="relative">
+            <svg viewBox="0 0 24 24" class="search-icon" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path stroke-linecap="round" d="m20 20-3.5-3.5" />
+            </svg>
+            <input
+              id="inventory-search"
+              type="search"
+              class="field search-field"
+              placeholder="상품명·초성 검색 (예: ㅂㄴㄴ)"
+              enterkeyhint="search"
+              autocomplete="off"
+              maxlength="100"
+              aria-label="재고 검색 (상품명·초성)"
+            />
+            <button id="inventory-search-clear" type="button" class="search-clear" aria-label="검색어 지우기" hidden>
+              <svg viewBox="0 0 24 24" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                <path stroke-linecap="round" d="M6 6l12 12M18 6 6 18" />
+              </svg>
+            </button>
+          </div>
+          <div id="inventory-modes" class="segmented" role="tablist" aria-label="보기 방식">
+            <button type="button" class="segment" role="tab" data-mode="expiry" aria-selected="true" aria-controls="inventory-list">유통기한별</button>
+            <button type="button" class="segment" role="tab" data-mode="catalog" aria-selected="false" aria-controls="inventory-catalog">카테고리·품목별</button>
+          </div>
+        </div>
+
+        <!-- 보기 ①: 유통기한별 (만료/당일/임박/여유 접이식) -->
+        <div id="inventory-list" role="tabpanel" aria-label="유통기한별"></div>
+
+        <!-- 보기 ②: 카테고리·품목별 (실사 확인용) -->
+        <div id="inventory-catalog" role="tabpanel" aria-label="카테고리·품목별" hidden>
+          <div class="mt-1 flex items-center gap-2">
+            <div id="catalog-filter" class="flex flex-wrap gap-1.5" role="group" aria-label="카테고리 필터"></div>
+            <span class="ml-auto shrink-0 text-xs text-slate-400">상품명 가나다순</span>
+          </div>
+          <ul id="catalog-list" class="mt-2 space-y-2"></ul>
+        </div>
+
+        <p id="inventory-noresult" class="mt-6 rounded-2xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500" hidden></p>
         <p id="inventory-empty" class="mt-6 rounded-2xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500" hidden>
           등록된 재고가 없습니다.<br />재고 등록 탭에서 상품을 등록해 주세요.
         </p>

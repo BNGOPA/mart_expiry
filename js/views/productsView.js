@@ -1,4 +1,4 @@
-// ③ 제품 관리 탭: 상품 사전 조회·검색(초성) + 이름 수정·삭제
+// ③ 제품 관리 탭: 상품 사전 조회·검색(초성) + 이름 수정·삭제 + 카테고리 배지
 //
 // 데이터는 ctx.repo(StorageRepo)로만 다룬다.
 // - 이름을 고치면 같은 제품의 재고 이름도 함께 바뀐다 (StorageRepo.updateProduct).
@@ -71,7 +71,12 @@ export function createProductsView(ctx) {
       h(
         'div',
         { class: 'min-w-0 flex-1' },
-        h('p', { class: 'truncate font-semibold leading-6' }, nameParts),
+        h(
+          'div',
+          { class: 'flex items-center gap-1.5' },
+          h('span', { class: 'cat-badge', text: p.category }),
+          h('p', { class: 'min-w-0 flex-1 truncate font-semibold leading-6' }, nameParts),
+        ),
         h('p', {
           class: `text-xs ${stock ? 'font-medium text-blue-700' : 'text-slate-400'}`,
           text: stock ? `재고 총 ${stock.qty}개 · 유통기한 ${stock.lots}개` : '재고 없음',

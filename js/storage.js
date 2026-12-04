@@ -8,8 +8,12 @@
 //
 // 제품 구분 기준 (v2): 상품명. "같은 이름 = 같은 제품" (앞뒤·연속 공백, 대소문자 차이는 같은 이름으로 본다)
 //
+// 카테고리 (0.5.0): 제품(products)에만 저장한다. 재고는 productId로 자기 제품의 카테고리를 따른다.
+//   → 제품 하나의 카테고리를 바꾸면 그 제품의 재고 전체가 함께 바뀐다 (재고 쪽은 고칠 것이 없음).
+//   기본값은 '식품'. 카테고리가 없는 예전 데이터·백업은 읽을 때 자동으로 '식품'을 채운다 (스키마는 v2 그대로).
+//
 // Firebase(Firestore) 이관 대비: 메서드 하나 = 한 번에 끝나는(원자적) 작업 하나.
-//   updateProduct·mergeProducts·removeInventoryMany → 일괄 쓰기(batch),
+//   updateProduct·mergeProducts·updateProductCategories·removeInventoryMany → 일괄 쓰기(batch),
 //   registerStock·updateInventory → 트랜잭션으로 그대로 옮길 수 있다.
 //
 // 서버 이관 시: 같은 메서드를 가진 구현체를 만들고 맨 아래 `export const StorageRepo = ...` 한 줄만 바꾼다.
@@ -35,6 +39,15 @@ export const LEGACY_KEYS = Object.freeze({
 export const QUANTITY_MIN = 1;
 export const QUANTITY_MAX = 9999;
 const NAME_MAX = 100;
+
+/** 카테고리 기본값: 새 상품, 카테고리가 없는 예전 데이터·백업은 모두 이 값 */
+export const DEFAULT_CATEGORY = '식품';
+/**
+ * 카테고리 표시 순서 (재고 현황 필터 버튼 순서). 여기에 없는 카테고리는 뒤에 가나다순.
+ * 세부 카테고리를 정하면 여기에 추가한다 (예: '유제품', '음료', '과자', '냉동', '생필품').
+ */
+export const CATEGORY_ORDER = Object.freeze([DEFAULT_CATEGORY]);
+export const CATEGORY_MAX = 20;
 
 export const ErrorCode = Object.freeze({
   INVALID_INPUT: 'INVALID_INPUT', // 잘못된 값 (빈 이름, 잘못된 날짜, 수량 범위 등)
@@ -96,6 +109,33 @@ function checkName(name) {
   return n;
 }
 
+/** 카테고리 이름 정규화 (상품명과 같은 규칙: NFC, 앞뒤·연속 공백 정리) */
+export function normalizeCategory(category) {
+  return normalizeName(category);
+}
+
+function checkCategory(category) {
+  const c = normalizeCategory(category);
+  if (!c) throw invalid('카테고리를 입력해 주세요.');
+  if ([...c].length > CATEGORY_MAX) throw invalid(`카테고리는 ${CATEGORY_MAX}자 이하로 입력해 주세요.`);
+  return c;
+}
+
+/** 저장된 카테고리 값이 없거나 올바르지 않으면 기본값 ('식품') */
+function categoryOr(category) {
+  const c = normalizeCategory(category);
+  return c && [...c].length <= CATEGORY_MAX ? c : DEFAULT_CATEGORY;
+}
+
+/** 카테고리 정렬 기준: CATEGORY_ORDER 순서 → 나머지는 가나다순 */
+export function compareCategory(a, b) {
+  const rank = (c) => {
+    const i = CATEGORY_ORDER.indexOf(c);
+    return i < 0 ? CATEGORY_ORDER.length : i;
+  };
+  return rank(a) - rank(b) || a.localeCompare(b, 'ko');
+}
+
 function checkExpiry(expiryDate) {
   if (!isValidISODate(expiryDate)) throw invalid('유통기한 날짜가 올바르지 않습니다.');
   return expiryDate;
@@ -117,8 +157,8 @@ function sortInventory(items) {
 const isIsoTimestamp = (v) => typeof v === 'string' && !Number.isNaN(Date.parse(v));
 const isNonEmptyString = (v) => typeof v === 'string' && v.trim() !== '';
 
-/** 저장 형식으로 정리 (바코드 등 v1의 다른 필드는 버린다) */
-const toProduct = (p) => ({ id: p.id, name: p.name, updatedAt: p.updatedAt });
+/** 저장 형식으로 정리 (바코드 등 v1의 다른 필드는 버리고, 카테고리가 없으면 기본값) */
+const toProduct = (p) => ({ id: p.id, name: p.name, category: categoryOr(p.category), updatedAt: p.updatedAt });
 const toItem = (it) => ({
   id: it.id,
   productId: it.productId,
@@ -213,7 +253,8 @@ function validateBackup(raw) {
     }
     if (!isIsoTimestamp(p.updatedAt)) fail(`${where}: updatedAt이 올바르지 않습니다.`);
     productIds.add(p.id);
-    products.push({ id: p.id, name, updatedAt: p.updatedAt });
+    // 카테고리가 없는 예전 백업(v1, 0.4.0 이전 v2)은 '식품'으로
+    products.push({ id: p.id, name, category: categoryOr(p.category), updatedAt: p.updatedAt });
   });
 
   const inventory = [];
@@ -349,12 +390,36 @@ export function createLocalRepo(storage) {
     migrated = true;
   }
 
+  /**
+   * 카테고리 자동 보정 (0.5.0). 처음 읽을 때 한 번만.
+   * 카테고리가 없는(또는 빈) 제품이 있으면 '식품'을 채워 저장한다.
+   * 저장에 실패해도(공간 부족 등) 앱은 계속 동작한다: loadProducts가 읽을 때마다 채워 주고,
+   * 다음에 제품 목록을 저장할 때 함께 기록된다.
+   */
+  let categoriesChecked = false;
+  function ensureCategories() {
+    if (categoriesChecked) return;
+    categoriesChecked = true;
+    const products = parseList(readRaw(STORAGE_KEYS.products));
+    if (products.every((p) => !p || typeof p !== 'object' || categoryOr(p.category) === p.category)) return;
+    try {
+      writeLists({ [STORAGE_KEYS.products]: products.map(withCategory) });
+    } catch {
+      /* 읽을 때 채워 주므로 여기서는 무시 */
+    }
+  }
+
+  const withCategory = (p) =>
+    p && typeof p === 'object' && categoryOr(p.category) !== p.category ? { ...p, category: categoryOr(p.category) } : p;
+
   const loadProducts = () => {
     ensureMigrated();
-    return parseList(readRaw(STORAGE_KEYS.products));
+    ensureCategories();
+    return parseList(readRaw(STORAGE_KEYS.products)).map(withCategory);
   };
   const loadInventory = () => {
     ensureMigrated();
+    ensureCategories(); // 앱이 재고를 먼저 읽어도 시작할 때 한 번 보정되게
     return parseList(readRaw(STORAGE_KEYS.inventory));
   };
 
@@ -368,7 +433,7 @@ export function createLocalRepo(storage) {
       product.updatedAt = now; // 최근 사용 → 자동완성 순위 위로
       return product;
     }
-    product = { id: generateId(), name, updatedAt: now };
+    product = { id: generateId(), name, category: DEFAULT_CATEGORY, updatedAt: now };
     products.push(product);
     return product;
   }
@@ -388,7 +453,7 @@ export function createLocalRepo(storage) {
       return clone(rankProducts(loadProducts(), query, limit));
     },
 
-    /** 이름으로 찾아 갱신하거나 새로 만든다 */
+    /** 이름으로 찾아 갱신하거나 새로 만든다 (새 제품의 카테고리는 '식품') */
     async upsertProduct({ name } = {}) {
       const n = checkName(name);
       const products = loadProducts();
@@ -490,6 +555,50 @@ export function createLocalRepo(storage) {
       const [removed] = products.splice(idx, 1);
       writeLists({ [STORAGE_KEYS.products]: products });
       return clone(removed);
+    },
+
+    /* ---------------- 카테고리 ---------------- */
+    // 카테고리를 바꿔도 updatedAt(최근 사용 순서)은 그대로 둔다 → 일괄 재분류로 자동완성 순서가 흐트러지지 않게.
+
+    /** 쓰고 있는 카테고리와 제품 수 (CATEGORY_ORDER 순서 → 가나다순) → [{ name, productCount }] */
+    async listCategories() {
+      const counts = new Map();
+      for (const p of loadProducts()) counts.set(p.category, (counts.get(p.category) ?? 0) + 1);
+      return [...counts.keys()].sort(compareCategory).map((name) => ({ name, productCount: counts.get(name) }));
+    },
+
+    /** 제품 1개의 카테고리 변경 → 바뀐 제품 */
+    async updateProductCategory(id, category) {
+      const c = checkCategory(category);
+      const products = loadProducts();
+      const product = products.find((p) => p.id === id);
+      if (!product) throw notFound('해당 제품을 찾을 수 없습니다.');
+      if (product.category !== c) {
+        product.category = c;
+        writeLists({ [STORAGE_KEYS.products]: products });
+      }
+      return clone(product);
+    },
+
+    /**
+     * 여러 제품을 한 카테고리로 일괄 재분류. 하나라도 없는 제품이면 아무것도 바꾸지 않고 NOT_FOUND.
+     *   → { products: 대상 제품들, changed: 실제로 카테고리가 바뀐 제품 수 }
+     */
+    async updateProductCategories(ids, category) {
+      if (!Array.isArray(ids) || ids.length === 0) throw invalid('카테고리를 바꿀 제품을 골라 주세요.');
+      const c = checkCategory(category);
+      const wanted = new Set(ids);
+      const products = loadProducts();
+      const targets = products.filter((p) => wanted.has(p.id));
+      if (targets.length !== wanted.size) throw notFound('일부 제품을 찾을 수 없습니다. 화면을 새로고침해 주세요.');
+      let changed = 0;
+      for (const p of targets) {
+        if (p.category === c) continue;
+        p.category = c;
+        changed += 1;
+      }
+      if (changed > 0) writeLists({ [STORAGE_KEYS.products]: products });
+      return { products: clone(targets), changed };
     },
 
     /* ---------------- 재고 ---------------- */
@@ -684,6 +793,7 @@ export function createLocalRepo(storage) {
       const { products, inventory } = validateBackup(backup);
       writeLists({ [STORAGE_KEYS.products]: products, [STORAGE_KEYS.inventory]: inventory });
       migrated = true;
+      categoriesChecked = true; // 불러온 제품은 모두 카테고리가 채워져 있음
       return { products: products.length, inventory: inventory.length };
     },
   };

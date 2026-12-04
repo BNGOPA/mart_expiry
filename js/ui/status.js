@@ -1,13 +1,16 @@
 // 유통기한 상태 구역 정의 (만료 / 당일 / 임박 / 여유) — 요약 현황판과 재고 현황이 함께 쓴다.
+// 재고 현황의 검색·카테고리 필터 계산도 여기 있다 (DOM·저장소 접근 없는 순수 함수).
 import * as D from '../dateUtil.js';
+import { matchName } from '../koreanSearch.js';
+import { DEFAULT_CATEGORY, compareCategory } from '../storage.js';
 
-/** 상태별 배지·카드 색 */
+/** 상태별 배지·카드 색 (edge: 카테고리·품목별 카드의 왼쪽 띠 색) */
 export const STATUS = {
-  expired: { badge: 'bg-red-600 text-white', card: 'border-red-500 bg-red-50' },
+  expired: { badge: 'bg-red-600 text-white', card: 'border-red-500 bg-red-50', edge: 'border-red-500' },
   // 당일은 만료와 글자로 구분하되, 주의 수준은 같아서 같은 빨간색
-  today: { badge: 'bg-red-600 text-white', card: 'border-red-500 bg-red-50' },
-  soon: { badge: 'bg-yellow-300 text-yellow-950', card: 'border-yellow-400 bg-white' },
-  ok: { badge: 'bg-emerald-600 text-white', card: 'border-emerald-500 bg-white' },
+  today: { badge: 'bg-red-600 text-white', card: 'border-red-500 bg-red-50', edge: 'border-red-500' },
+  soon: { badge: 'bg-yellow-300 text-yellow-950', card: 'border-yellow-400 bg-white', edge: 'border-yellow-400' },
+  ok: { badge: 'bg-emerald-600 text-white', card: 'border-emerald-500 bg-white', edge: 'border-emerald-500' },
 };
 
 /** 구역 (위에서 아래 순서) */
@@ -79,11 +82,13 @@ export const badgeText = (days) => D.expiryBadgeText(days);
  *  - 묶음의 상태(만료/당일/임박/여유)·배지: 가장 이른(임박한) 유통기한 기준
  *  - 묶음 안 항목: 유통기한 오름차순
  *  - 구역 안 순서: 가장 이른 유통기한 → 상품명 가나다순
+ *  - 카테고리: 재고에는 없고 제품에 있다 → categoryOf(productId)로 찾는다 (없으면 '식품')
  *
  * → { expired: [group], today: [...], soon: [...], ok: [...] }
- *   group = { productId, name, lots: [{ item, days, status }], total, days, status }
+ *   group = { productId, name, category, lots: [{ item, days, status }], total, days, status }
+ * @param {(productId: string) => string | undefined} [categoryOf]
  */
-export function groupProducts(inventory, today) {
+export function groupProducts(inventory, today, categoryOf) {
   const byProduct = new Map();
   for (const item of inventory) {
     const days = D.daysUntil(item.expiryDate, today);
@@ -98,6 +103,7 @@ export function groupProducts(inventory, today) {
   }
   const groups = Object.fromEntries(SECTIONS.map((s) => [s.key, []]));
   for (const g of byProduct.values()) {
+    g.category = categoryOf?.(g.productId) || DEFAULT_CATEGORY;
     g.lots.sort((a, b) => a.item.expiryDate.localeCompare(b.item.expiryDate));
     g.days = g.lots[0].days;
     g.status = g.lots[0].status;
@@ -122,3 +128,36 @@ export const LOT_DOT = {
   soon: 'bg-yellow-400',
   ok: 'bg-emerald-500',
 };
+
+/* ------------------------------------------------------------------ */
+/* 재고 현황: 검색 · 카테고리·품목별 보기                                  */
+/* ------------------------------------------------------------------ */
+
+/** 구역별 묶음을 한 줄로 (유통기한 구역 순서) */
+export const allGroups = (sections) => SECTIONS.flatMap((s) => sections[s.key]);
+
+/** 검색어와 이름이 맞는 묶음만 (부분 일치·초성, koreanSearch 규칙). 빈 검색어면 그대로 */
+export function filterGroups(groups, query) {
+  const q = String(query ?? '').trim();
+  return q ? groups.filter((g) => matchName(g.name, q)) : groups;
+}
+
+/** 상품명 가나다순 (카테고리·품목별 보기) */
+export const sortByName = (groups) => [...groups].sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+
+/** 카테고리 필터의 '전체' 버튼 값 */
+export const ALL_CATEGORIES = '*';
+
+/**
+ * 카테고리 필터 버튼 목록 → [{ key, label, count }]
+ *  - '전체' + 기본 카테고리(식품) + 재고가 있는 카테고리 (카테고리가 늘면 버튼도 자동으로 늘어남)
+ *  - 버튼 목록은 전체 재고 기준, 숫자(상품 수)는 지금 보이는(검색으로 걸러진) 묶음 기준
+ */
+export function categoryTabs(all, shown = all) {
+  const names = new Set([DEFAULT_CATEGORY, ...all.map((g) => g.category)]);
+  const count = (c) => shown.filter((g) => g.category === c).length;
+  return [
+    { key: ALL_CATEGORIES, label: '전체', count: shown.length },
+    ...[...names].sort(compareCategory).map((c) => ({ key: c, label: c, count: count(c) })),
+  ];
+}
