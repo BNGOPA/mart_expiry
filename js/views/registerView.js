@@ -1,6 +1,7 @@
 // ① 재고 등록 탭 (메인 홈): 빠른 등록 폼 + 상태 요약 현황판
 //
 // 흐름: 상품명(초성·연관검색어) → 유통기한(다이얼·누적 버튼) → 수량 → 등록
+// 등록이 되면 유통기한~수량 영역을 덮는 '등록 완료' 팝업을 1초 띄운다 (상품명 칸은 가리지 않음).
 // 데이터는 ctx.repo(StorageRepo)로만 다룬다.
 
 import { QUANTITY_MIN, QUANTITY_MAX, nameKey } from '../storage.js';
@@ -27,6 +28,10 @@ export function createRegisterView(ctx) {
     qtyControls: $('qty-controls'),
     btnReset: $('btn-reset'),
     btnSubmit: $('btn-submit'),
+    done: $('register-done'),
+    doneName: $('register-done-name'),
+    doneDetail: $('register-done-detail'),
+    doneMerged: $('register-done-merged'),
     summaryCards: $('summary-cards'),
     summaryTotal: $('summary-total'),
   };
@@ -157,6 +162,58 @@ export function createRegisterView(ctx) {
     }
   }
 
+  /* ---------------- 등록 완료 팝업 ---------------- */
+  // 유통기한~수량 영역(#register-lower)을 덮는 큰 팝업. 1초 또렷하게 보인 뒤 0.2초 흐려지며 사라진다.
+  // 다음 상품을 바로 입력할 수 있게, 상품명 칸·팝업·등록 카드 안 다른 곳을 누르면 타이머를 취소하고 바로 닫는다.
+
+  const DONE_SHOW_MS = 1000;
+  const DONE_FADE_MS = 200;
+  const done = { seq: 0, showTimer: 0, fadeTimer: 0, releaseTimer: 0 };
+
+  function clearDoneTimers() {
+    clearTimeout(done.showTimer);
+    clearTimeout(done.fadeTimer);
+    clearTimeout(done.releaseTimer);
+  }
+
+  /** @param item 저장 결과 재고, @param quantity 이번에 등록한 수량, @param merged 같은 날짜 재고에 더했는지 */
+  function showDone(item, quantity, merged) {
+    clearDoneTimers();
+    const days = D.daysUntil(item.expiryDate, ctx.getToday());
+    el.doneName.textContent = item.productName;
+    // 연도까지 보여 줘서 잘못 친 날짜(예: 271205)도 바로 눈에 띄게
+    el.doneDetail.textContent = `${item.expiryDate} (${D.weekdayKo(item.expiryDate)}) · ${badgeText(days)} · ${quantity}개`;
+    el.doneMerged.hidden = !merged;
+    el.doneMerged.textContent = merged ? `같은 유통기한 재고와 합침 → 총 ${item.quantity}개` : '';
+    el.expiry.classList.remove('field-attention'); // 유통기한 칸 안내 반짝임이 팝업 가장자리로 비치지 않게
+    el.done.classList.remove('is-fading', 'is-gone', 'is-in');
+    el.done.hidden = false;
+    void el.done.offsetWidth; // 연속 등록이면 나타나는 효과를 처음부터 다시
+    el.done.classList.add('is-in');
+    el.done.dataset.seq = String(++done.seq);
+    done.showTimer = setTimeout(() => {
+      el.done.classList.add('is-fading');
+      done.fadeTimer = setTimeout(dismissDone, DONE_FADE_MS);
+    }, DONE_SHOW_MS);
+  }
+
+  /** 바로 닫기 (애니메이션 없이) */
+  function dismissDone() {
+    clearDoneTimers();
+    if (el.done.hidden) return;
+    el.done.hidden = true;
+    el.done.classList.remove('is-fading', 'is-gone', 'is-in');
+  }
+
+  /**
+   * 팝업을 눌렀을 때: 그 순간 화면에서 안 보이게 하고, 손을 뗄 때까지는 팝업이 터치를 받아 둔다.
+   * (바로 치워 버리면 같은 터치가 아래에 있던 +1일·수량 버튼을 누르거나 유통기한 칸에 키패드를 띄울 수 있음)
+   */
+  function onDonePointerDown() {
+    clearDoneTimers();
+    el.done.classList.add('is-gone');
+  }
+
   /* ---------------- 수량 · 등록 · 초기화 ---------------- */
 
   function renderQuantity() {
@@ -209,13 +266,7 @@ export function createRegisterView(ctx) {
     try {
       const quantity = state.quantity;
       const { item, merged } = await repo.registerStock({ name, expiryDate: check.value, quantity });
-      const label = badgeText(D.daysUntil(item.expiryDate, ctx.getToday()));
-      toast(
-        merged
-          ? `${item.productName} ${quantity}개 추가 → 같은 유통기한 총 ${item.quantity}개 (${label})`
-          : `${item.productName} ${quantity}개 등록 (${label})`,
-        { type: 'success' },
-      );
+      showDone(item, quantity, merged);
       resetForm();
       document.activeElement?.blur?.(); // 키패드 닫기
       await ctx.refreshAll();
@@ -281,6 +332,23 @@ export function createRegisterView(ctx) {
     if (li) chooseSuggestion(Number(li.dataset.index));
   });
 
+  // 등록 완료 팝업 즉시 해제: 상품명 칸을 누르는 순간 (손가락이 닿을 때가 가장 빠름, 키보드·접근성용 focus·click도)
+  el.name.addEventListener('pointerdown', dismissDone);
+  el.name.addEventListener('touchstart', dismissDone, { passive: true });
+  el.name.addEventListener('focus', dismissDone);
+  el.name.addEventListener('click', dismissDone);
+  // 팝업을 누르면: 바로 안 보이게 → 손을 떼면 치움 (스크롤로 바뀌면 그때 치움)
+  el.done.addEventListener('pointerdown', onDonePointerDown);
+  el.done.addEventListener('click', dismissDone);
+  el.done.addEventListener('pointercancel', dismissDone);
+  el.done.addEventListener('pointerup', () => {
+    done.releaseTimer = setTimeout(dismissDone, 400); // click이 오지 않는 경우(길게 누름 등) 대비
+  });
+  // 등록 카드 안 다른 곳([초기화]·[등록] 등)을 눌러도 바로 닫기
+  el.form.addEventListener('pointerdown', (e) => {
+    if (!el.done.contains(e.target)) dismissDone();
+  });
+
   el.qtyControls.addEventListener('click', onQtyClick);
   el.btnReset.addEventListener('click', () => {
     resetForm();
@@ -297,6 +365,8 @@ export function createRegisterView(ctx) {
 
   return {
     render,
+    /** 등록 완료 팝업 바로 닫기 */
+    dismissDone,
     /** 등록 폼에 입력 중인 내용이 있는지 (자동 업데이트 보류 판단) */
     isBusy() {
       return Boolean(el.name.value.trim() || expiry.isTouched() || state.quantity !== 1 || state.submitting);

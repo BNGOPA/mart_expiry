@@ -183,6 +183,38 @@
     padding-bottom: 1.5rem;
   }
 
+  /* 등록 완료 팝업: 유통기한~수량 영역(#register-lower)만 덮는다. 상품명 칸·연관검색어(z-20)는 그 위 */
+  .reg-done {
+    @apply absolute inset-0 z-10 flex cursor-pointer select-none flex-col items-center justify-center gap-0.5 rounded-2xl bg-emerald-600/95 px-4 text-center text-white shadow-xl backdrop-blur-sm;
+    transition: opacity 0.2s ease-out; /* 1초 뒤 흐려지며 사라질 때 */
+  }
+  .reg-done.is-in {
+    animation: reg-done-in 0.12s ease-out;
+  }
+  .reg-done.is-fading {
+    opacity: 0;
+  }
+  /* 눌러서 닫을 때: 애니메이션 없이 그 순간 안 보이게 */
+  .reg-done.is-gone {
+    opacity: 0;
+    transition: none;
+  }
+  .reg-done-icon {
+    @apply mb-1 h-14 w-14;
+  }
+  .reg-done-title {
+    @apply text-3xl font-extrabold tracking-tight;
+  }
+  .reg-done-name {
+    @apply mt-1.5 line-clamp-2 max-w-full break-keep text-xl font-bold leading-snug;
+  }
+  .reg-done-detail {
+    @apply text-lg font-semibold tabular-nums text-emerald-50;
+  }
+  .reg-done-merged {
+    @apply mt-1.5 rounded-lg bg-white/20 px-2.5 py-1 text-base font-semibold tabular-nums;
+  }
+
   /* 요약 현황판 카드 */
   .summary-card {
     @apply btn flex-col items-start rounded-2xl border p-3 text-left shadow-sm;
@@ -362,6 +394,17 @@
   }
 }
 
+@keyframes reg-done-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 @keyframes card-flash {
   0% {
     box-shadow: 0 0 0 3px rgb(37 99 235 / 0.8);
@@ -373,8 +416,12 @@
 
 @media (prefers-reduced-motion: reduce) {
   .field-attention,
-  .card-flash {
+  .card-flash,
+  .reg-done.is-in {
     animation: none;
+  }
+  .reg-done {
+    transition: none;
   }
   .btn {
     transition: none;

@@ -88,6 +88,21 @@ async function waitToast(text) {
   return page.textContent('#toast-text');
 }
 
+/** 등록 완료 팝업 번호 (등록할 때마다 1씩 늘어남) */
+const doneSeq = (p = page) => p.$eval('#register-done', (el) => Number(el.dataset.seq || 0));
+
+/** 등록 완료 팝업이 새로 떴는지 기다린다 (prevSeq: 등록 전 번호) → 팝업 글자 */
+async function waitDone(p, prevSeq, text) {
+  await p.waitForFunction(
+    ([s, t]) => {
+      const el = document.getElementById('register-done');
+      return Number(el.dataset.seq || 0) > s && el.textContent.includes(t);
+    },
+    [prevSeq, text],
+  );
+  return p.textContent('#register-done');
+}
+
 /** 재고 현황 상품 카드 (화면 순서, 접힌 구역 포함) */
 function cards() {
   return page.$$eval('#inventory-list li[data-product]', (lis) =>
@@ -165,8 +180,9 @@ async function register(name, expiry = 'default', qtyPlus = 0) {
   if (typeof expiry === 'string' && expiry !== 'default') await typeExpiry(expiry);
   if (expiry?.quick) for (const q of expiry.quick) await quick(q);
   for (let i = 0; i < qtyPlus; i++) await page.click('#qty-controls button[data-qty="1"]');
+  const seq = await doneSeq();
   await page.click('#btn-submit');
-  await waitToast(name);
+  await waitDone(page, seq, name.replace(/\s+/g, ' ').trim()); // 팝업에는 정리된 이름 (앞뒤·연속 공백 정리)
 }
 
 async function dragDial(px, root = '#date-dial') {
@@ -277,8 +293,11 @@ test('새 상품 등록: "새 상품" 안내 → 6자리 날짜 → 수량 → �
   await page.press('#name', 'Enter');
   await typeExpiry(day(5));
   await page.click('#qty-controls button[data-qty="5"]');
+  const seq = await doneSeq();
   await page.click('#btn-submit');
-  assert.match(await waitToast('신라면'), /신라면 6개 등록 \(D-5\)/);
+  await waitDone(page, seq, '신라면');
+  assert.equal(await page.textContent('#register-done-name'), '신라면');
+  assert.equal(await page.textContent('#register-done-detail'), `${day(5)} (${D.weekdayKo(day(5))}) · D-5 · 6개`);
   assert.equal(await page.inputValue('#expiry'), today, '초기화 후 다시 오늘');
 });
 
@@ -324,6 +343,113 @@ test('과거 날짜 직접 입력은 "만료된 날짜" 안내 후 등록 차단
   await page.click('#btn-submit');
   await waitToast('이미 만료된 날짜입니다');
   await page.click('#btn-reset');
+});
+
+/* ---------------- 등록 완료 팝업 (따로 연 창에서: 위 재고 데이터에 영향 없음) ---------------- */
+
+async function openFreshPage() {
+  const ctx2 = await browser.newContext({ ...devices['Pixel 7'], locale: 'ko-KR' });
+  const p2 = await ctx2.newPage();
+  p2.on('pageerror', (e) => errors.push(`pageerror(팝업): ${e.message}`));
+  await p2.goto(baseUrl);
+  await p2.waitForSelector('html[data-ready="true"]');
+  return { ctx2, p2 };
+}
+
+async function registerOn(p2, name, quickLabels = [], qtyPlus5 = 0) {
+  await p2.fill('#name', name);
+  await p2.press('#name', 'Escape');
+  for (const q of quickLabels) await p2.click(`#quick-dates button:text-is("${q}")`);
+  for (let i = 0; i < qtyPlus5; i++) await p2.click('#qty-controls button[data-qty="5"]');
+  const seq = await doneSeq(p2);
+  await p2.click('#btn-submit');
+  return waitDone(p2, seq, name);
+}
+
+const doneState = (p2) =>
+  p2.$eval('#register-done', (el) => ({ hidden: el.hidden, gone: el.classList.contains('is-gone'), fading: el.classList.contains('is-fading') }));
+
+test('등록 완료 팝업: 유통기한~수량 영역에 "등록 완료"·상품명·유통기한·수량, 상품명 칸은 가리지 않음, 1초 뒤 사라짐', async () => {
+  const { ctx2, p2 } = await openFreshPage();
+  try {
+    await registerOn(p2, '빙그레)바나나맛 우유', ['+7일'], 1);
+    const shownAt = Date.now();
+    assert.equal(await p2.textContent('#register-done .reg-done-title'), '등록 완료');
+    assert.equal(await p2.textContent('#register-done-name'), '빙그레)바나나맛 우유');
+    assert.equal(await p2.textContent('#register-done-detail'), `${day(7)} (${D.weekdayKo(day(7))}) · D-7 · 6개`);
+    assert.equal(await p2.isVisible('#register-done-merged'), false);
+    assert.equal(await p2.isVisible('#toast'), false, '성공은 작은 알림 대신 팝업으로');
+
+    // 크기는 나타나는 효과(살짝 커지기)와 상관없는 배치 값으로 잰다
+    const layout = await p2.evaluate(() => {
+      const $ = (id) => document.getElementById(id);
+      const r = (id) => $(id).getBoundingClientRect();
+      const name = r('name');
+      const hit = document.elementFromPoint(name.left + name.width / 2, name.top + name.height / 2);
+      const done = $('register-done');
+      const lower = $('register-lower');
+      return {
+        nameOnTop: hit?.id === 'name',
+        coversLower: done.offsetParent === lower && done.offsetTop === 0 && done.offsetHeight === lower.offsetHeight && done.offsetWidth === lower.offsetWidth,
+        lower: r('register-lower'),
+        hint: r('name-hint'),
+        expiry: r('expiry'),
+        qty: r('qty-controls'),
+        submit: r('btn-submit'),
+      };
+    });
+    assert.equal(layout.nameOnTop, true, '팝업이 떠 있어도 상품명 칸은 그대로 보이고 눌림');
+    assert.equal(layout.coversLower, true, '팝업 = 유통기한~수량 묶음 크기');
+    assert.ok(layout.lower.top >= layout.hint.bottom, '상품명 칸·안내 줄 아래부터');
+    assert.ok(layout.lower.top <= layout.expiry.top && layout.lower.bottom >= layout.qty.bottom, '유통기한 ~ 수량 영역을 덮음');
+    assert.ok(layout.lower.bottom <= layout.submit.top, '[등록] 버튼은 덮지 않음');
+
+    if (Date.now() - shownAt < 700) assert.equal((await doneState(p2)).hidden, false, '아직 떠 있음');
+    await p2.waitForSelector('#register-done', { state: 'hidden', timeout: 4000 });
+    const elapsed = Date.now() - shownAt;
+    assert.ok(elapsed >= 700 && elapsed <= 2500, `약 1초 뒤 사라짐 (${elapsed}ms)`);
+  } finally {
+    await ctx2.close();
+  }
+});
+
+test('등록 완료 팝업: 상품명 칸을 누르면 1초 전이라도 바로 닫히고 바로 입력 가능, 같은 날짜 합치기는 총 수량 표시', async () => {
+  const { ctx2, p2 } = await openFreshPage();
+  try {
+    await registerOn(p2, '삼립)단팥호빵', ['+1일']);
+    await p2.waitForSelector('#register-done', { state: 'hidden', timeout: 4000 });
+    await registerOn(p2, '삼립)단팥호빵', ['+1일'], 1);
+    assert.equal(await p2.textContent('#register-done-merged'), '같은 유통기한 재고와 합침 → 총 7개');
+    assert.equal(await p2.textContent('#register-done-detail'), `${day(1)} (${D.weekdayKo(day(1))}) · 임박 D-1 · 6개`);
+
+    await p2.tap('#name'); // 손가락으로 상품명 칸 누르기
+    assert.deepEqual(await doneState(p2), { hidden: true, gone: false, fading: false }, '타이머를 기다리지 않고 애니메이션 없이 바로');
+    await p2.keyboard.type('ㅅㄹ');
+    assert.equal(await p2.inputValue('#name'), 'ㅅㄹ');
+  } finally {
+    await ctx2.close();
+  }
+});
+
+test('등록 완료 팝업: 팝업을 누르면 바로 사라지고, 그 아래 버튼(+1일)은 눌리지 않음', async () => {
+  const { ctx2, p2 } = await openFreshPage();
+  try {
+    await registerOn(p2, '풀무원)두부');
+    const box = await p2.locator('#quick-dates button:text-is("+1일")').boundingBox();
+    await p2.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2); // 팝업 위, +1일 버튼 자리
+    const st = await doneState(p2);
+    assert.ok(st.hidden || st.gone, '누르는 순간 안 보임');
+    await p2.waitForSelector('#register-done', { state: 'hidden', timeout: 1000 });
+    assert.equal(await p2.inputValue('#expiry'), today, '아래 +1일 버튼은 눌리지 않음');
+    assert.notEqual(await p2.evaluate(() => document.activeElement?.id), 'expiry');
+
+    // 다른 탭으로 가면 바로 닫힘
+    await registerOn(p2, '풀무원)두부');
+    await p2.click('#bottom-nav button[data-tab="inventory"]');
+    assert.equal((await doneState(p2)).hidden, true);
+  } finally {
+    await ctx2.close();
+  }
 });
 
 test('재고 준비: 같은 상품 다른 유통기한, 당일, 여유, 만료(저장소에 직접)', async () => {
@@ -689,7 +815,7 @@ test('설정: 백업(v2) 내보내기 → 삭제 → 복원', async () => {
   const before = await cards();
   await page.click('#btn-settings');
   await page.waitForSelector('#settings-dialog[open]');
-  assert.match(await page.textContent('#app-info'), /버전 0\.5\.0/);
+  assert.match(await page.textContent('#app-info'), /버전 0\.5\.1/);
   assert.doesNotMatch(await page.textContent('#app-info'), /인식 엔진/);
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('#btn-export')]);
   const backupPath = join(workDir, download.suggestedFilename());
@@ -745,6 +871,19 @@ test('스크린샷 (안드로이드 화면 크기)', { skip: !SHOTS }, async () 
   await page.fill('#name', 'ㅅㄹ');
   await page.waitForSelector('#suggestions li');
   await page.screenshot({ path: join(SHOTS, '01-register.png') });
+  await page.click('#btn-reset');
+  await page.fill('#name', '빙그레)바나나맛 우유');
+  await page.press('#name', 'Escape');
+  await quick('+7일');
+  await page.click('#qty-controls button[data-qty="5"]');
+  const seq = await doneSeq();
+  await page.click('#btn-submit');
+  await waitDone(page, seq, '바나나맛');
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: join(SHOTS, '01b-register-done.png') });
+  await page.waitForSelector('#register-done', { state: 'hidden' });
+  await page.fill('#name', 'ㅅㄹ');
+  await page.waitForSelector('#suggestions li');
   await page.click('#btn-reset');
   await page.evaluate(() => document.activeElement.blur());
   await page.evaluate(() => document.getElementById('summary-cards').scrollIntoView({ block: 'end' }));

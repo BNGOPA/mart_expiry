@@ -1,6 +1,6 @@
 {
   "name": "mart-expiry",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "마트 유통기한·재고 관리 모바일 웹앱 (MVP 1단계)",
   "type": "module",

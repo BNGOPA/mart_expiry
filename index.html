@@ -62,29 +62,44 @@
             </div>
             <p id="name-hint" class="hint"></p>
 
-            <!-- 2) 유통기한: 입력칸 → 가로 다이얼 → 누적 버튼 -->
-            <label for="expiry" class="field-label mt-1">유통기한</label>
-            <input
-              id="expiry"
-              name="expiry"
-              class="field tabular-nums"
-              inputmode="numeric"
-              enterkeyhint="done"
-              placeholder="숫자 6자리 (예: 261205)"
-              maxlength="10"
-            />
-            <p id="expiry-hint" class="hint"></p>
-            <div id="date-dial" class="mt-1"></div>
-            <div id="quick-dates" class="mt-2"></div>
+            <!-- 유통기한 ~ 수량: 등록 완료 팝업이 이 영역만 덮는다 (상품명 칸은 바깥이라 가려지지 않음) -->
+            <div id="register-lower" class="relative">
+              <!-- 2) 유통기한: 입력칸 → 가로 다이얼 → 누적 버튼 -->
+              <label for="expiry" class="field-label mt-1">유통기한</label>
+              <input
+                id="expiry"
+                name="expiry"
+                class="field tabular-nums"
+                inputmode="numeric"
+                enterkeyhint="done"
+                placeholder="숫자 6자리 (예: 261205)"
+                maxlength="10"
+              />
+              <p id="expiry-hint" class="hint"></p>
+              <div id="date-dial" class="mt-1"></div>
+              <div id="quick-dates" class="mt-2"></div>
 
-            <div class="mt-4 flex items-center justify-between gap-2">
-              <span class="text-sm font-semibold text-slate-700">수량</span>
-              <div id="qty-controls" class="flex items-center gap-1.5">
-                <button type="button" class="qty-btn" data-qty="-5" aria-label="수량 5개 빼기">-5</button>
-                <button type="button" class="qty-btn" data-qty="-1" aria-label="수량 1개 빼기">-1</button>
-                <output id="qty" class="w-12 text-center text-xl font-bold tabular-nums" aria-live="polite">1</output>
-                <button type="button" class="qty-btn" data-qty="1" aria-label="수량 1개 더하기">+1</button>
-                <button type="button" class="qty-btn" data-qty="5" aria-label="수량 5개 더하기">+5</button>
+              <div class="mt-4 flex items-center justify-between gap-2">
+                <span class="text-sm font-semibold text-slate-700">수량</span>
+                <div id="qty-controls" class="flex items-center gap-1.5">
+                  <button type="button" class="qty-btn" data-qty="-5" aria-label="수량 5개 빼기">-5</button>
+                  <button type="button" class="qty-btn" data-qty="-1" aria-label="수량 1개 빼기">-1</button>
+                  <output id="qty" class="w-12 text-center text-xl font-bold tabular-nums" aria-live="polite">1</output>
+                  <button type="button" class="qty-btn" data-qty="1" aria-label="수량 1개 더하기">+1</button>
+                  <button type="button" class="qty-btn" data-qty="5" aria-label="수량 5개 더하기">+5</button>
+                </div>
+              </div>
+
+              <!-- 등록 완료 팝업: 1초 뒤 사라짐, 상품명 칸이나 팝업을 누르면 바로 닫힘 -->
+              <div id="register-done" class="reg-done" role="status" aria-live="polite" hidden>
+                <svg viewBox="0 0 24 24" class="reg-done-icon" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10" />
+                  <path stroke-linecap="round" stroke-linejoin="round" d="m7.5 12.5 3 3 6-6.5" />
+                </svg>
+                <p class="reg-done-title">등록 완료</p>
+                <p id="register-done-name" class="reg-done-name"></p>
+                <p id="register-done-detail" class="reg-done-detail"></p>
+                <p id="register-done-merged" class="reg-done-merged" hidden></p>
               </div>
             </div>
 

@@ -25,7 +25,7 @@ import { createRegisterView } from './views/registerView.js';
 import { createInventoryView } from './views/inventoryView.js';
 import { createProductsView } from './views/productsView.js';
 
-export const APP_VERSION = '0.5.0';
+export const APP_VERSION = '0.5.1';
 
 const TABS = ['register', 'inventory', 'products'];
 const HOME = 'register';
@@ -59,7 +59,7 @@ const ctx = {
   showTab,
   onDialogClosed: () => maybeApplyUpdate(),
   onSearchCleared: () => maybeApplyUpdate(),
-  onRegistered: () => setTimeout(maybeApplyUpdate, 1500), // 등록 알림을 잠깐 보여 준 뒤
+  onRegistered: () => setTimeout(maybeApplyUpdate, 1500), // 등록 완료 팝업(약 1.2초)이 사라진 뒤
 };
 
 const views = {};
@@ -76,6 +76,7 @@ function showTab(name, { section } = {}) {
   app.tab = name;
 
   for (const t of TABS) $(`tab-${t}`).hidden = t !== name;
+  if (name !== 'register') views.register.dismissDone(); // 다른 탭으로 가면 등록 완료 팝업은 바로 닫기
   document.querySelectorAll('#bottom-nav [data-tab]').forEach((b) => {
     const on = b.dataset.tab === name;
     b.classList.toggle('is-active', on);
