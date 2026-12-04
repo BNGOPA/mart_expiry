@@ -70,3 +70,55 @@ export function groupByStatus(inventory, today) {
 }
 
 export const badgeText = (days) => D.expiryBadgeText(days);
+
+/**
+ * 같은 상품의 유통기한별 재고를 하나로 묶는다 (재고 현황 카드·요약 현황판용).
+ * 저장 데이터는 유통기한별 항목 그대로이고, 화면에서만 묶는다.
+ *
+ *  - 묶음 기준: 같은 제품 (productId. 이름이 곧 제품이라 같은 상품명 = 같은 묶음)
+ *  - 묶음의 상태(만료/당일/임박/여유)·배지: 가장 이른(임박한) 유통기한 기준
+ *  - 묶음 안 항목: 유통기한 오름차순
+ *  - 구역 안 순서: 가장 이른 유통기한 → 상품명 가나다순
+ *
+ * → { expired: [group], today: [...], soon: [...], ok: [...] }
+ *   group = { productId, name, lots: [{ item, days, status }], total, days, status }
+ */
+export function groupProducts(inventory, today) {
+  const byProduct = new Map();
+  for (const item of inventory) {
+    const days = D.daysUntil(item.expiryDate, today);
+    const lot = { item, days, status: D.expiryStatus(days) };
+    const g = byProduct.get(item.productId);
+    if (g) {
+      g.lots.push(lot);
+      g.total += item.quantity;
+    } else {
+      byProduct.set(item.productId, { productId: item.productId, name: item.productName, lots: [lot], total: item.quantity });
+    }
+  }
+  const groups = Object.fromEntries(SECTIONS.map((s) => [s.key, []]));
+  for (const g of byProduct.values()) {
+    g.lots.sort((a, b) => a.item.expiryDate.localeCompare(b.item.expiryDate));
+    g.days = g.lots[0].days;
+    g.status = g.lots[0].status;
+    groups[g.status].push(g);
+  }
+  for (const list of Object.values(groups)) {
+    list.sort((a, b) => a.days - b.days || a.name.localeCompare(b.name, 'ko'));
+  }
+  return groups;
+}
+
+/** 날짜 짧게: 올해면 "12/05", 다른 해면 "2027/01/05" */
+export function shortDate(iso, today) {
+  const [y, m, d] = iso.split('-');
+  return y === today.slice(0, 4) ? `${m}/${d}` : `${y}/${m}/${d}`;
+}
+
+/** 유통기한 항목 상태별 작은 점 색 */
+export const LOT_DOT = {
+  expired: 'bg-red-500',
+  today: 'bg-red-500',
+  soon: 'bg-yellow-400',
+  ok: 'bg-emerald-500',
+};

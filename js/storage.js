@@ -1,24 +1,33 @@
 // 데이터 저장소 추상화 계층
 //
 // 규칙
-//  - 화면 코드(app.js 등)는 localStorage를 직접 쓰지 않고, 반드시 StorageRepo만 호출한다.
-//  - 모든 메서드는 async (Promise 반환) → 나중에 fetch() 기반 서버 구현으로 교체해도 호출부는 그대로.
+//  - 화면 코드(app.js, views/, ui/)는 localStorage를 직접 쓰지 않고, 반드시 StorageRepo만 호출한다.
+//  - 모든 메서드는 async (Promise 반환) → 나중에 서버(Firebase) 구현으로 교체해도 호출부는 그대로.
 //  - 반환값은 항상 복사본이다. 받은 객체를 고쳐도 저장된 값은 바뀌지 않는다 (서버 API와 같은 동작).
 //  - 실패하면 StorageError를 throw 한다. err.code 로 원인을 구분한다.
 //
-// Firebase(Firestore) 이관 대비: 메서드 하나 = 한 번에 끝나는(원자적) 작업 하나.
-//   updateProduct → 일괄 쓰기(batch), updateInventory·registerStock → 트랜잭션으로 그대로 옮길 수 있다.
+// 제품 구분 기준 (v2): 상품명. "같은 이름 = 같은 제품" (앞뒤·연속 공백, 대소문자 차이는 같은 이름으로 본다)
 //
-// 서버 이관 시: 같은 메서드를 가진 createApiRepo(baseUrl)를 만들고
-//              맨 아래 `export const StorageRepo = ...` 한 줄만 바꾼다.
+// Firebase(Firestore) 이관 대비: 메서드 하나 = 한 번에 끝나는(원자적) 작업 하나.
+//   updateProduct·mergeProducts·removeInventoryMany → 일괄 쓰기(batch),
+//   registerStock·updateInventory → 트랜잭션으로 그대로 옮길 수 있다.
+//
+// 서버 이관 시: 같은 메서드를 가진 구현체를 만들고 맨 아래 `export const StorageRepo = ...` 한 줄만 바꾼다.
 
 import { rankProducts } from './koreanSearch.js';
 import { isValidISODate } from './dateUtil.js';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 export const APP_ID = 'mart-expiry';
 
+/** 현재 저장 위치 (v2: 바코드 없음) */
 export const STORAGE_KEYS = Object.freeze({
+  products: 'martExpiry.v2.products',
+  inventory: 'martExpiry.v2.inventory',
+});
+
+/** 예전 저장 위치 (v1: 바코드 포함). 자동 변환 후에도 지우지 않고 보관한다 (문제 시 되돌리기용) */
+export const LEGACY_KEYS = Object.freeze({
   products: 'martExpiry.v1.products',
   inventory: 'martExpiry.v1.inventory',
 });
@@ -26,7 +35,6 @@ export const STORAGE_KEYS = Object.freeze({
 export const QUANTITY_MIN = 1;
 export const QUANTITY_MAX = 9999;
 const NAME_MAX = 100;
-const BARCODE_MAX = 64;
 
 export const ErrorCode = Object.freeze({
   INVALID_INPUT: 'INVALID_INPUT', // 잘못된 값 (빈 이름, 잘못된 날짜, 수량 범위 등)
@@ -35,7 +43,7 @@ export const ErrorCode = Object.freeze({
   UNAVAILABLE: 'UNAVAILABLE', // localStorage 사용 불가 (차단·사생활 보호 모드 등)
   CORRUPTED_DATA: 'CORRUPTED_DATA', // 저장된 데이터가 깨져 읽을 수 없음
   INVALID_BACKUP: 'INVALID_BACKUP', // 불러온 백업 파일 형식 오류
-  CONFLICT: 'CONFLICT', // 다른 데이터와 충돌 (바코드 중복, 재고가 남은 제품 삭제 등)
+  CONFLICT: 'CONFLICT', // 다른 데이터와 충돌 (같은 이름 제품이 이미 있음, 재고가 남은 제품 삭제 등)
 });
 
 export class StorageError extends Error {
@@ -70,6 +78,7 @@ function generateId() {
 const nowISO = () => new Date().toISOString();
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 const invalid = (msg) => new StorageError(ErrorCode.INVALID_INPUT, msg);
+const notFound = (msg) => new StorageError(ErrorCode.NOT_FOUND, msg);
 
 /** 상품명 정규화: NFC, 앞뒤 공백 제거, 연속 공백 1칸 */
 export function normalizeName(name) {
@@ -77,30 +86,14 @@ export function normalizeName(name) {
   return name.normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 
-/** 같은 상품인지 비교할 때 쓰는 키 (대소문자 무시) */
-const nameKey = (name) => normalizeName(name).toLowerCase();
-
-/** 바코드 정규화: 공백 제거. 비어 있으면 null */
-export function normalizeBarcode(barcode) {
-  if (barcode == null) return null;
-  const b = String(barcode).replace(/\s+/g, '');
-  return b === '' ? null : b;
-}
+/** 같은 제품인지 비교할 때 쓰는 키 (대소문자 무시) */
+export const nameKey = (name) => normalizeName(name).toLowerCase();
 
 function checkName(name) {
   const n = normalizeName(name);
   if (!n) throw invalid('상품명을 입력해 주세요.');
   if ([...n].length > NAME_MAX) throw invalid(`상품명은 ${NAME_MAX}자 이하로 입력해 주세요.`);
   return n;
-}
-
-function checkBarcode(barcode) {
-  const b = normalizeBarcode(barcode);
-  if (b === null) return null;
-  if (b.length > BARCODE_MAX || !/^[\x21-\x7e]+$/.test(b)) {
-    throw invalid('바코드 형식이 올바르지 않습니다.');
-  }
-  return b;
 }
 
 function checkExpiry(expiryDate) {
@@ -121,12 +114,67 @@ function sortInventory(items) {
   );
 }
 
+const isIsoTimestamp = (v) => typeof v === 'string' && !Number.isNaN(Date.parse(v));
+const isNonEmptyString = (v) => typeof v === 'string' && v.trim() !== '';
+
+/** 저장 형식으로 정리 (바코드 등 v1의 다른 필드는 버린다) */
+const toProduct = (p) => ({ id: p.id, name: p.name, updatedAt: p.updatedAt });
+const toItem = (it) => ({
+  id: it.id,
+  productId: it.productId,
+  productName: it.productName,
+  expiryDate: it.expiryDate,
+  quantity: it.quantity,
+  createdAt: it.createdAt,
+});
+
+/**
+ * 같은 이름 제품을 하나로 합치고, 같은 제품 + 같은 유통기한 재고는 수량을 합친다.
+ * (v1 → v2 자동 변환, 백업 불러오기에서 사용)
+ * 남기는 제품: 같은 이름 중 가장 최근에 쓴 것. 남기는 재고: 같은 날짜 중 먼저 등록된 것.
+ */
+export function consolidate(products, inventory) {
+  const keepByKey = new Map();
+  const remap = new Map(); // 원래 제품 id → 남길 제품 id
+  for (const p of [...products].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) {
+    const k = nameKey(p.name);
+    const keep = keepByKey.get(k);
+    if (keep) {
+      remap.set(p.id, keep.id);
+    } else {
+      keepByKey.set(k, p);
+      remap.set(p.id, p.id);
+    }
+  }
+  const keptProducts = products.filter((p) => remap.get(p.id) === p.id).map(toProduct);
+  const nameOf = new Map(keptProducts.map((p) => [p.id, p.name]));
+
+  const lots = new Map();
+  const keptItems = [];
+  for (const it of sortInventory([...inventory])) {
+    const productId = remap.get(it.productId);
+    if (!productId) continue; // 사전에 없는 제품의 재고 (정상 데이터에는 없음)
+    const key = `${productId}|${it.expiryDate}`;
+    const same = lots.get(key);
+    if (same) {
+      same.quantity = Math.min(QUANTITY_MAX, same.quantity + it.quantity);
+      continue;
+    }
+    const lot = toItem({ ...it, productId, productName: nameOf.get(productId) });
+    lots.set(key, lot);
+    keptItems.push(lot);
+  }
+  return {
+    products: keptProducts,
+    inventory: keptItems,
+    mergedProducts: products.length - keptProducts.length,
+    mergedLots: inventory.length - keptItems.length,
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /* 백업 파일 검증                                                       */
 /* ------------------------------------------------------------------ */
-
-const isIsoTimestamp = (v) => typeof v === 'string' && !Number.isNaN(Date.parse(v));
-const isNonEmptyString = (v) => typeof v === 'string' && v.trim() !== '';
 
 function validateBackup(raw) {
   let data = raw;
@@ -143,7 +191,8 @@ function validateBackup(raw) {
 
   if (!data || typeof data !== 'object' || Array.isArray(data)) fail('백업 파일 형식이 아닙니다.');
   if (data.app !== APP_ID) fail('이 앱에서 만든 백업 파일이 아닙니다.');
-  if (data.schemaVersion !== SCHEMA_VERSION) {
+  // v1(바코드 포함) 백업도 받는다 → 바코드는 버리고 같은 이름 제품은 합친다
+  if (data.schemaVersion !== 1 && data.schemaVersion !== SCHEMA_VERSION) {
     fail(`지원하지 않는 백업 버전입니다 (파일: ${data.schemaVersion}, 앱: ${SCHEMA_VERSION}).`);
   }
   if (!Array.isArray(data.products) || !Array.isArray(data.inventory)) {
@@ -152,24 +201,19 @@ function validateBackup(raw) {
 
   const products = [];
   const productIds = new Set();
-  const barcodes = new Set();
   data.products.forEach((p, i) => {
     const where = `상품 ${i + 1}번째 항목`;
     if (!p || typeof p !== 'object') fail(`${where}이 올바르지 않습니다.`);
     if (!isNonEmptyString(p.id) || productIds.has(p.id)) fail(`${where}: id가 없거나 중복입니다.`);
     let name;
-    let barcode;
     try {
       name = checkName(p.name);
-      barcode = checkBarcode(p.barcode);
     } catch (e) {
       fail(`${where}: ${e.message}`);
     }
-    if (barcode && barcodes.has(barcode)) fail(`${where}: 바코드 ${barcode}가 중복입니다.`);
     if (!isIsoTimestamp(p.updatedAt)) fail(`${where}: updatedAt이 올바르지 않습니다.`);
     productIds.add(p.id);
-    if (barcode) barcodes.add(barcode);
-    products.push({ id: p.id, barcode, name, updatedAt: p.updatedAt });
+    products.push({ id: p.id, name, updatedAt: p.updatedAt });
   });
 
   const inventory = [];
@@ -180,10 +224,8 @@ function validateBackup(raw) {
     if (!isNonEmptyString(it.id) || itemIds.has(it.id)) fail(`${where}: id가 없거나 중복입니다.`);
     if (!productIds.has(it.productId)) fail(`${where}: 상품 사전에 없는 productId입니다.`);
     let productName;
-    let barcode;
     try {
       productName = checkName(it.productName);
-      barcode = checkBarcode(it.barcode);
       checkExpiry(it.expiryDate);
       checkQuantity(it.quantity);
     } catch (e) {
@@ -191,18 +233,10 @@ function validateBackup(raw) {
     }
     if (!isIsoTimestamp(it.createdAt)) fail(`${where}: createdAt이 올바르지 않습니다.`);
     itemIds.add(it.id);
-    inventory.push({
-      id: it.id,
-      productId: it.productId,
-      productName,
-      barcode,
-      expiryDate: it.expiryDate,
-      quantity: it.quantity,
-      createdAt: it.createdAt,
-    });
+    inventory.push(toItem({ ...it, productName }));
   });
 
-  return { products, inventory };
+  return consolidate(products, inventory);
 }
 
 /* ------------------------------------------------------------------ */
@@ -228,14 +262,16 @@ export function createLocalRepo(storage) {
     }
   }
 
-  function readList(key) {
-    const s = getStorage();
-    let raw;
+  function readRaw(key) {
     try {
-      raw = s.getItem(key);
+      return getStorage().getItem(key);
     } catch (e) {
+      if (e instanceof StorageError) throw e;
       throw new StorageError(ErrorCode.UNAVAILABLE, '저장된 데이터를 읽을 수 없습니다.', e);
     }
+  }
+
+  function parseList(raw) {
     if (raw == null) return [];
     try {
       const list = JSON.parse(raw);
@@ -280,35 +316,59 @@ export function createLocalRepo(storage) {
     }
   }
 
-  const loadProducts = () => readList(STORAGE_KEYS.products);
-  const loadInventory = () => readList(STORAGE_KEYS.inventory);
-
-  /** 메모리 상의 products 배열에 upsert 규칙을 적용한다 (저장은 호출한 쪽에서) */
-  function applyUpsert(products, { barcode, name }) {
-    const now = nowISO();
-    let product = null;
-
-    if (barcode) {
-      product = products.find((p) => p.barcode === barcode) ?? null;
-      if (!product) {
-        // 이름만으로 등록돼 있던 상품을 처음 스캔한 경우 → 그 상품에 바코드를 붙인다
-        product = products.find((p) => p.barcode == null && nameKey(p.name) === nameKey(name)) ?? null;
-        if (product) product.barcode = barcode;
+  /**
+   * v1(바코드 포함) → v2 자동 변환. 처음 한 번만.
+   * v2 데이터가 아직 없고 v1 데이터가 있으면: 바코드를 버리고, 같은 이름 제품을 합쳐 v2에 쓴다.
+   * v1 데이터는 지우지 않는다 (문제가 생기면 되돌릴 수 있게).
+   */
+  let migrated = false;
+  function ensureMigrated() {
+    if (migrated) return;
+    const hasV2 = readRaw(STORAGE_KEYS.products) != null || readRaw(STORAGE_KEYS.inventory) != null;
+    if (!hasV2) {
+      const oldProducts = parseList(readRaw(LEGACY_KEYS.products));
+      const oldInventory = parseList(readRaw(LEGACY_KEYS.inventory));
+      if (oldProducts.length || oldInventory.length) {
+        // 앱이 만든 데이터라 정상이어야 하지만, 혹시 깨진 항목은 건너뛴다
+        const products = oldProducts
+          .filter((p) => p && isNonEmptyString(p.id) && normalizeName(p.name) && isIsoTimestamp(p.updatedAt))
+          .map((p) => ({ id: p.id, name: normalizeName(p.name), updatedAt: p.updatedAt }));
+        const inventory = oldInventory.filter(
+          (it) =>
+            it &&
+            isNonEmptyString(it.id) &&
+            isValidISODate(it.expiryDate) &&
+            Number.isInteger(it.quantity) &&
+            it.quantity >= QUANTITY_MIN &&
+            isIsoTimestamp(it.createdAt),
+        );
+        const result = consolidate(products, inventory);
+        writeLists({ [STORAGE_KEYS.products]: result.products, [STORAGE_KEYS.inventory]: result.inventory });
       }
-    } else {
-      const same = products.filter((p) => nameKey(p.name) === nameKey(name));
-      product =
-        same.find((p) => p.barcode == null) ??
-        same.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] ??
-        null;
     }
+    migrated = true;
+  }
 
+  const loadProducts = () => {
+    ensureMigrated();
+    return parseList(readRaw(STORAGE_KEYS.products));
+  };
+  const loadInventory = () => {
+    ensureMigrated();
+    return parseList(readRaw(STORAGE_KEYS.inventory));
+  };
+
+  const findByName = (products, name) => products.find((p) => nameKey(p.name) === nameKey(name)) ?? null;
+
+  /** 메모리 상의 products 배열에서 이름으로 찾아 갱신하거나 새로 만든다 (저장은 호출한 쪽에서) */
+  function applyUpsert(products, name) {
+    const now = nowISO();
+    let product = findByName(products, name);
     if (product) {
-      product.name = name; // 이름을 고쳐서 등록하면 사전도 함께 갱신 (학습)
-      product.updatedAt = now;
+      product.updatedAt = now; // 최근 사용 → 자동완성 순위 위로
       return product;
     }
-    product = { id: generateId(), barcode, name, updatedAt: now };
+    product = { id: generateId(), name, updatedAt: now };
     products.push(product);
     return product;
   }
@@ -323,49 +383,135 @@ export function createLocalRepo(storage) {
       return clone(products);
     },
 
-    /** 바코드로 상품 찾기. 없으면 null (= 처음 보는 바코드) */
-    async getProductByBarcode(barcode) {
-      const b = checkBarcode(barcode);
-      if (!b) return null;
-      return clone(loadProducts().find((p) => p.barcode === b) ?? null);
-    },
-
     /** 자동완성: 부분 일치 + 초성 검색, 순위 정렬 */
     async searchProducts(query, { limit = 8 } = {}) {
       return clone(rankProducts(loadProducts(), query, limit));
     },
 
-    /** 바코드가 있으면 바코드 기준, 없으면 이름 기준으로 찾아 갱신하거나 새로 만든다 */
-    async upsertProduct({ barcode, name } = {}) {
+    /** 이름으로 찾아 갱신하거나 새로 만든다 */
+    async upsertProduct({ name } = {}) {
       const n = checkName(name);
-      const b = checkBarcode(barcode);
       const products = loadProducts();
-      const product = applyUpsert(products, { barcode: b, name: n });
+      const product = applyUpsert(products, n);
       writeLists({ [STORAGE_KEYS.products]: products });
       return clone(product);
     },
 
+    /**
+     * 제품 이름 수정. 이 제품의 재고 이름도 함께 바꾼다.
+     *   → { product, inventoryUpdated: 함께 바뀐 재고 건수 }
+     * 다른 제품이 이미 같은 이름이면 CONFLICT (err.existingProduct 에 그 제품) → 화면에서 합칠지 묻는다.
+     */
+    async updateProduct(id, { name } = {}) {
+      const products = loadProducts();
+      const product = products.find((p) => p.id === id);
+      if (!product) throw notFound('해당 제품을 찾을 수 없습니다.');
+      const nextName = name === undefined ? product.name : checkName(name);
+      const other = products.find((p) => p.id !== id && nameKey(p.name) === nameKey(nextName));
+      if (other) {
+        const err = new StorageError(ErrorCode.CONFLICT, `'${other.name}' 제품이 이미 있습니다.`);
+        err.existingProduct = clone(other);
+        throw err;
+      }
+      product.name = nextName;
+      product.updatedAt = nowISO();
+
+      const inventory = loadInventory();
+      let inventoryUpdated = 0;
+      for (const it of inventory) {
+        if (it.productId !== id) continue;
+        it.productName = nextName;
+        inventoryUpdated += 1;
+      }
+      writeLists(
+        inventoryUpdated > 0
+          ? { [STORAGE_KEYS.products]: products, [STORAGE_KEYS.inventory]: inventory }
+          : { [STORAGE_KEYS.products]: products },
+      );
+      return { product: clone(product), inventoryUpdated };
+    },
+
+    /**
+     * 두 제품 합치기: fromId 제품의 재고를 모두 toId 제품으로 옮기고 fromId 제품은 지운다.
+     * 같은 유통기한 재고는 수량을 더한다.
+     *   → { product: 남은 제품, movedLots: 옮긴 재고 수, combinedLots: 수량을 합친 재고 수 }
+     */
+    async mergeProducts(fromId, toId) {
+      if (fromId === toId) throw invalid('같은 제품끼리는 합칠 수 없습니다.');
+      const products = loadProducts();
+      const from = products.find((p) => p.id === fromId);
+      const to = products.find((p) => p.id === toId);
+      if (!from || !to) throw notFound('합칠 제품을 찾을 수 없습니다.');
+
+      const inventory = loadInventory();
+      const moving = inventory.filter((it) => it.productId === fromId);
+      // 먼저 수량 상한을 확인하고 (중간에 실패하지 않도록) 그다음 반영한다
+      for (const it of moving) {
+        const same = inventory.find((x) => x.productId === toId && x.expiryDate === it.expiryDate);
+        if (same && same.quantity + it.quantity > QUANTITY_MAX) {
+          throw invalid(`${it.expiryDate} 재고를 합치면 ${QUANTITY_MAX}개를 넘습니다.`);
+        }
+      }
+      let combinedLots = 0;
+      for (const it of moving) {
+        const same = inventory.find((x) => x.productId === toId && x.expiryDate === it.expiryDate);
+        if (same) {
+          same.quantity += it.quantity;
+          inventory.splice(inventory.indexOf(it), 1);
+          combinedLots += 1;
+        } else {
+          it.productId = toId;
+          it.productName = to.name;
+        }
+      }
+      products.splice(products.indexOf(from), 1);
+      to.updatedAt = nowISO();
+      writeLists({ [STORAGE_KEYS.products]: products, [STORAGE_KEYS.inventory]: inventory });
+      return { product: clone(to), movedLots: moving.length - combinedLots, combinedLots };
+    },
+
+    /**
+     * 제품 삭제. 이 제품의 재고가 남아 있으면 CONFLICT (재고를 먼저 폐기/완료).
+     * 지운 제품을 돌려준다.
+     */
+    async deleteProduct(id) {
+      const products = loadProducts();
+      const idx = products.findIndex((p) => p.id === id);
+      if (idx < 0) throw notFound('해당 제품을 찾을 수 없습니다.');
+      const stock = loadInventory().filter((it) => it.productId === id);
+      if (stock.length > 0) {
+        const err = new StorageError(
+          ErrorCode.CONFLICT,
+          `재고 ${stock.length}건이 남아 있어 삭제할 수 없습니다. 재고 현황에서 먼저 폐기/완료해 주세요.`,
+        );
+        err.inventoryCount = stock.length;
+        throw err;
+      }
+      const [removed] = products.splice(idx, 1);
+      writeLists({ [STORAGE_KEYS.products]: products });
+      return clone(removed);
+    },
+
     /* ---------------- 재고 ---------------- */
 
-    /** 전체 재고 (유통기한 오름차순, 같으면 먼저 등록한 순) */
+    /** 전체 재고 (유통기한 오름차순, 같으면 먼저 등록한 순). 유통기한별(로트별) 항목 그대로 */
     async listInventory() {
       return clone(sortInventory(loadInventory()));
     },
 
     /**
      * [등록] 버튼 1번 = 이 메서드 1번.
-     * 상품 사전 저장(upsert) + 재고 추가를 한 번에 처리한다.
+     * 상품 사전 저장(이름 기준 upsert) + 재고 추가를 한 번에 처리한다.
      * 같은 상품 + 같은 유통기한 재고가 이미 있으면 수량을 합산한다 (merged: true).
      */
-    async registerStock({ barcode, name, expiryDate, quantity } = {}) {
+    async registerStock({ name, expiryDate, quantity } = {}) {
       const n = checkName(name);
-      const b = checkBarcode(barcode);
       const exp = checkExpiry(expiryDate);
       const qty = checkQuantity(quantity);
 
       const products = loadProducts();
       const inventory = loadInventory();
-      const product = applyUpsert(products, { barcode: b, name: n });
+      const product = applyUpsert(products, n);
 
       let item = inventory.find((it) => it.productId === product.id && it.expiryDate === exp);
       const merged = Boolean(item);
@@ -376,13 +522,11 @@ export function createLocalRepo(storage) {
         }
         item.quantity = total;
         item.productName = product.name;
-        item.barcode = product.barcode;
       } else {
         item = {
           id: generateId(),
           productId: product.id,
           productName: product.name,
-          barcode: product.barcode,
           expiryDate: exp,
           quantity: qty,
           createdAt: nowISO(),
@@ -395,8 +539,7 @@ export function createLocalRepo(storage) {
     },
 
     /**
-     * 수량 증감 ([-5] [-1] [+1] [+5] 버튼).
-     * 절대값이 아닌 증감값을 받으므로 나중에 여러 명이 동시에 눌러도 서로 덮어쓰지 않는다.
+     * 수량 증감. 절대값이 아닌 증감값을 받으므로 여러 명이 동시에 눌러도 서로 덮어쓰지 않는다.
      * 결과가 1 미만이면 INVALID_INPUT → 재고 제거는 removeInventory로.
      */
     async adjustQuantity(id, delta) {
@@ -405,7 +548,7 @@ export function createLocalRepo(storage) {
       }
       const inventory = loadInventory();
       const item = inventory.find((it) => it.id === id);
-      if (!item) throw new StorageError(ErrorCode.NOT_FOUND, '해당 재고를 찾을 수 없습니다.');
+      if (!item) throw notFound('해당 재고를 찾을 수 없습니다.');
       const next = item.quantity + delta;
       if (next < QUANTITY_MIN) {
         throw invalid(`수량은 ${QUANTITY_MIN}개 아래로 줄일 수 없습니다. 다 처리했다면 [폐기/완료]를 눌러 주세요.`);
@@ -414,60 +557,6 @@ export function createLocalRepo(storage) {
       item.quantity = next;
       writeLists({ [STORAGE_KEYS.inventory]: inventory });
       return clone(item);
-    },
-
-    /** [폐기/완료]: 재고 삭제. 삭제된 항목을 돌려준다 (되돌리기용) */
-    async removeInventory(id) {
-      const inventory = loadInventory();
-      const idx = inventory.findIndex((it) => it.id === id);
-      if (idx < 0) throw new StorageError(ErrorCode.NOT_FOUND, '해당 재고를 찾을 수 없습니다.');
-      const [removed] = inventory.splice(idx, 1);
-      writeLists({ [STORAGE_KEYS.inventory]: inventory });
-      return clone(removed);
-    },
-
-    /**
-     * 되돌리기: 방금 삭제한 항목을 같은 id로 복구.
-     * 그 사이에 같은 상품 + 같은 유통기한이 새로 등록됐다면 그 줄에 수량을 합친다.
-     */
-    async restoreInventory(item) {
-      if (!item || typeof item !== 'object' || !isNonEmptyString(item.id)) {
-        throw invalid('복구할 재고 정보가 올바르지 않습니다.');
-      }
-      const restored = {
-        id: item.id,
-        productId: item.productId,
-        productName: checkName(item.productName),
-        barcode: checkBarcode(item.barcode),
-        expiryDate: checkExpiry(item.expiryDate),
-        quantity: checkQuantity(item.quantity),
-        createdAt: isIsoTimestamp(item.createdAt) ? item.createdAt : nowISO(),
-      };
-      const inventory = loadInventory();
-      if (inventory.some((it) => it.id === restored.id)) {
-        throw invalid('이미 목록에 있는 재고입니다.');
-      }
-      const product = loadProducts().find((p) => p.id === restored.productId);
-      if (!product) {
-        throw new StorageError(ErrorCode.NOT_FOUND, '상품 사전에 없는 상품입니다.');
-      }
-      // 그 사이 제품 관리에서 이름·바코드를 고쳤을 수 있으므로 현재 사전 값으로 맞춘다
-      restored.productName = product.name;
-      restored.barcode = product.barcode;
-      const same = inventory.find(
-        (it) => it.productId === restored.productId && it.expiryDate === restored.expiryDate,
-      );
-      let result = restored;
-      if (same) {
-        const total = same.quantity + restored.quantity;
-        if (total > QUANTITY_MAX) throw invalid(`합산 수량이 ${QUANTITY_MAX}개를 넘습니다.`);
-        same.quantity = total;
-        result = same;
-      } else {
-        inventory.push(restored);
-      }
-      writeLists({ [STORAGE_KEYS.inventory]: inventory });
-      return clone(result);
     },
 
     /**
@@ -479,7 +568,7 @@ export function createLocalRepo(storage) {
     async updateInventory(id, { quantity, expiryDate } = {}) {
       const inventory = loadInventory();
       const item = inventory.find((it) => it.id === id);
-      if (!item) throw new StorageError(ErrorCode.NOT_FOUND, '해당 재고를 찾을 수 없습니다.');
+      if (!item) throw notFound('해당 재고를 찾을 수 없습니다.');
       const nextQty = quantity === undefined ? item.quantity : checkQuantity(quantity);
       const nextExp = expiryDate === undefined ? item.expiryDate : checkExpiry(expiryDate);
 
@@ -507,71 +596,73 @@ export function createLocalRepo(storage) {
       return { item: clone(result), merged, removedId };
     },
 
-    /* ---------------- 제품 관리 ---------------- */
-
-    /**
-     * 제품(상품 사전) 수정. 이름·바코드를 고치면 이 제품의 재고 이름·바코드도 함께 바꾼다.
-     *   → { product, inventoryUpdated: 함께 바뀐 재고 건수 }
-     * 다른 제품이 이미 쓰는 바코드면 CONFLICT.
-     */
-    async updateProduct(id, { name, barcode } = {}) {
-      const products = loadProducts();
-      const product = products.find((p) => p.id === id);
-      if (!product) throw new StorageError(ErrorCode.NOT_FOUND, '해당 제품을 찾을 수 없습니다.');
-      const nextName = name === undefined ? product.name : checkName(name);
-      const nextBarcode = barcode === undefined ? product.barcode : checkBarcode(barcode);
-      const owner = nextBarcode && products.find((p) => p.id !== id && p.barcode === nextBarcode);
-      if (owner) {
-        throw new StorageError(
-          ErrorCode.CONFLICT,
-          `바코드 ${nextBarcode}는 이미 다른 제품(${owner.name})이 쓰고 있습니다.`,
-        );
-      }
-      product.name = nextName;
-      product.barcode = nextBarcode;
-      product.updatedAt = nowISO();
-
+    /** [폐기/완료]: 재고(유통기한 항목 하나) 삭제. 삭제된 항목을 돌려준다 (되돌리기용) */
+    async removeInventory(id) {
       const inventory = loadInventory();
-      let inventoryUpdated = 0;
-      for (const it of inventory) {
-        if (it.productId !== id) continue;
-        it.productName = nextName;
-        it.barcode = nextBarcode;
-        inventoryUpdated += 1;
-      }
-      writeLists(
-        inventoryUpdated > 0
-          ? { [STORAGE_KEYS.products]: products, [STORAGE_KEYS.inventory]: inventory }
-          : { [STORAGE_KEYS.products]: products },
-      );
-      return { product: clone(product), inventoryUpdated };
+      const idx = inventory.findIndex((it) => it.id === id);
+      if (idx < 0) throw notFound('해당 재고를 찾을 수 없습니다.');
+      const [removed] = inventory.splice(idx, 1);
+      writeLists({ [STORAGE_KEYS.inventory]: inventory });
+      return clone(removed);
     },
 
     /**
-     * 제품 삭제. 이 제품의 재고가 남아 있으면 CONFLICT (재고를 먼저 폐기/완료).
-     * 지운 제품을 돌려준다.
+     * [전체 일괄 폐기]: 여러 재고를 한 번에 삭제. 하나라도 없으면 아무것도 지우지 않고 NOT_FOUND.
+     * 삭제된 항목들을 유통기한 순으로 돌려준다 (되돌리기용).
      */
-    async deleteProduct(id) {
-      const products = loadProducts();
-      const idx = products.findIndex((p) => p.id === id);
-      if (idx < 0) throw new StorageError(ErrorCode.NOT_FOUND, '해당 제품을 찾을 수 없습니다.');
-      const stock = loadInventory().filter((it) => it.productId === id);
-      if (stock.length > 0) {
-        const err = new StorageError(
-          ErrorCode.CONFLICT,
-          `재고 ${stock.length}건이 남아 있어 삭제할 수 없습니다. 재고 현황에서 먼저 폐기/완료해 주세요.`,
-        );
-        err.inventoryCount = stock.length;
-        throw err;
+    async removeInventoryMany(ids) {
+      if (!Array.isArray(ids) || ids.length === 0) throw invalid('삭제할 재고를 골라 주세요.');
+      const wanted = new Set(ids);
+      const inventory = loadInventory();
+      const removed = inventory.filter((it) => wanted.has(it.id));
+      if (removed.length !== wanted.size) throw notFound('일부 재고를 찾을 수 없습니다. 화면을 새로고침해 주세요.');
+      const remaining = inventory.filter((it) => !wanted.has(it.id));
+      writeLists({ [STORAGE_KEYS.inventory]: remaining });
+      return clone(sortInventory(removed));
+    },
+
+    /**
+     * 되돌리기: 방금 삭제한 항목을 같은 id로 복구.
+     * 그 사이에 같은 상품 + 같은 유통기한이 새로 등록됐다면 그 줄에 수량을 합친다.
+     */
+    async restoreInventory(item) {
+      if (!item || typeof item !== 'object' || !isNonEmptyString(item.id)) {
+        throw invalid('복구할 재고 정보가 올바르지 않습니다.');
       }
-      const [removed] = products.splice(idx, 1);
-      writeLists({ [STORAGE_KEYS.products]: products });
-      return clone(removed);
+      const restored = toItem({
+        ...item,
+        productName: checkName(item.productName),
+        expiryDate: checkExpiry(item.expiryDate),
+        quantity: checkQuantity(item.quantity),
+        createdAt: isIsoTimestamp(item.createdAt) ? item.createdAt : nowISO(),
+      });
+      const inventory = loadInventory();
+      if (inventory.some((it) => it.id === restored.id)) {
+        throw invalid('이미 목록에 있는 재고입니다.');
+      }
+      const product = loadProducts().find((p) => p.id === restored.productId);
+      if (!product) throw notFound('상품 사전에 없는 상품입니다.');
+      // 그 사이 제품 관리에서 이름을 고쳤을 수 있으므로 현재 사전 값으로 맞춘다
+      restored.productName = product.name;
+      const same = inventory.find(
+        (it) => it.productId === restored.productId && it.expiryDate === restored.expiryDate,
+      );
+      let result = restored;
+      if (same) {
+        const total = same.quantity + restored.quantity;
+        if (total > QUANTITY_MAX) throw invalid(`합산 수량이 ${QUANTITY_MAX}개를 넘습니다.`);
+        same.quantity = total;
+        result = same;
+      } else {
+        inventory.push(restored);
+      }
+      writeLists({ [STORAGE_KEYS.inventory]: inventory });
+      return clone(result);
     },
 
     /* ---------------- 백업 / 복원 ---------------- */
 
-    /** 전체 데이터를 백업 파일 형식으로 */
+    /** 전체 데이터를 백업 파일 형식으로 (v2) */
     async exportAll() {
       return {
         app: APP_ID,
@@ -583,14 +674,16 @@ export function createLocalRepo(storage) {
     },
 
     /**
-     * 백업 불러오기. 형식을 전부 검사한 뒤에만 저장한다.
+     * 백업 불러오기 (v1·v2 모두 가능). 형식을 전부 검사한 뒤에만 저장한다.
      * 하나라도 틀리면 기존 데이터는 그대로 두고 INVALID_BACKUP.
+     * v1 백업: 바코드는 버리고 같은 이름 제품은 합친다.
      * @param {object|string} backup 백업 객체 또는 JSON 문자열
      */
     async importAll(backup, { mode = 'replace' } = {}) {
       if (mode !== 'replace') throw invalid(`지원하지 않는 불러오기 방식입니다: ${mode}`);
       const { products, inventory } = validateBackup(backup);
       writeLists({ [STORAGE_KEYS.products]: products, [STORAGE_KEYS.inventory]: inventory });
+      migrated = true;
       return { products: products.length, inventory: inventory.length };
     },
   };

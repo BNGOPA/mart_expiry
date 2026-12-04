@@ -43,7 +43,7 @@
         <section id="register" class="rounded-2xl bg-white p-4 shadow-sm" aria-labelledby="register-title">
           <h2 id="register-title" class="sr-only">재고 등록</h2>
           <form id="register-form" novalidate autocomplete="off">
-            <!-- 1) 상품명 검색 (초성 가능) : 카메라 없이도 바로 입력 -->
+            <!-- 1) 상품명: 초성·연관검색어 -->
             <label for="name" class="field-label">상품명</label>
             <div class="relative">
               <input
@@ -62,42 +62,8 @@
             </div>
             <p id="name-hint" class="hint"></p>
 
-            <!-- 2) 바코드 숫자 직접 입력 + 카메라 스캔 (보조) -->
-            <label for="barcode" class="field-label mt-1">바코드</label>
-            <div class="flex gap-2">
-              <input
-                id="barcode"
-                name="barcode"
-                class="field min-w-0 flex-1 tabular-nums"
-                inputmode="numeric"
-                enterkeyhint="next"
-                placeholder="숫자 직접 입력"
-                maxlength="64"
-              />
-              <button id="btn-scan" type="button" class="scan-btn" aria-label="카메라로 바코드 스캔">
-                <svg viewBox="0 0 24 24" class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <path stroke-linecap="round" d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M10 8v8M13 8v8M17 8v8" />
-                </svg>
-                <span class="ml-1 text-sm">스캔</span>
-              </button>
-            </div>
-
-            <!-- 카메라 화면 -->
-            <div id="scanner-panel" class="mt-3" hidden>
-              <div id="scanner-view" class="scanner-view"></div>
-              <p id="scanner-msg" class="mt-2 text-sm text-slate-600" aria-live="polite">바코드를 네모 칸 안에 맞춰 주세요.</p>
-              <div class="mt-2 grid grid-cols-2 gap-2">
-                <label class="btn-secondary cursor-pointer">
-                  사진으로 스캔
-                  <input id="scan-file" type="file" accept="image/*" capture="environment" class="sr-only" />
-                </label>
-                <button id="btn-scan-close" type="button" class="btn-secondary">닫기</button>
-              </div>
-            </div>
-            <div id="scan-file-work" class="scan-file-work" aria-hidden="true"></div>
-
-            <!-- 3) 유통기한: 입력칸 → 가로 다이얼 → 누적 버튼 -->
-            <label for="expiry" class="field-label mt-4">유통기한</label>
+            <!-- 2) 유통기한: 입력칸 → 가로 다이얼 → 누적 버튼 -->
+            <label for="expiry" class="field-label mt-1">유통기한</label>
             <input
               id="expiry"
               name="expiry"
@@ -162,7 +128,7 @@
           id="product-search"
           type="search"
           class="field mt-2"
-          placeholder="상품명·초성·바코드로 검색"
+          placeholder="상품명·초성으로 검색"
           enterkeyhint="search"
           autocomplete="off"
           aria-label="제품 검색"
@@ -198,7 +164,7 @@
     </nav>
 
     <!-- 알림 토스트 -->
-    <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <div id="toast" class="toast" role="status" aria-live="polite" popover="manual" hidden>
       <span id="toast-text" class="flex-1"></span>
       <button id="toast-action" type="button" class="toast-action" hidden></button>
     </div>
@@ -241,12 +207,19 @@
       <p class="mt-2 text-xs text-slate-500">불러오기를 하면 현재 데이터가 백업 파일 내용으로 바뀝니다. (실행 전 확인창이 뜹니다)</p>
       <p id="app-info" class="mt-5 text-center text-xs text-slate-400"></p>
     </dialog>
-    <!-- 재고 수정 창 -->
+    <!-- 재고 수정 창: (유통기한이 여러 개면) 고르기 단계 → 수정 폼 -->
     <dialog id="inv-edit-dialog" class="sheet" aria-labelledby="inv-edit-title">
+      <h2 id="inv-edit-title" class="sr-only">재고 수정</h2>
+      <div id="inv-pick-step" hidden>
+        <p id="inv-pick-name" class="truncate text-lg font-bold"></p>
+        <p class="text-sm text-slate-500">수정할 유통기한을 고르세요</p>
+        <ul id="inv-pick-list" class="mt-3 space-y-2"></ul>
+        <button id="inv-pick-close" type="button" class="btn-secondary mt-4 h-12 w-full">닫기</button>
+      </div>
       <form id="inv-edit-form" novalidate autocomplete="off">
-        <h2 id="inv-edit-title" class="sr-only">재고 수정</h2>
+        <button id="inv-edit-back" type="button" class="link-btn mb-2" hidden>‹ 다른 유통기한 고르기</button>
         <p id="inv-edit-name" class="truncate text-lg font-bold"></p>
-        <p class="text-xs text-slate-500"><span id="inv-edit-meta"></span> · 이름은 '제품 관리'에서 수정</p>
+        <p class="text-xs text-slate-500">이름은 '제품 관리'에서 수정</p>
 
         <div class="mt-4 flex items-center justify-between gap-2">
           <span class="text-sm font-semibold text-slate-700">수량</span>
@@ -279,14 +252,24 @@
       </form>
     </dialog>
 
+    <!-- 폐기/완료 선택 창 (유통기한이 여러 개일 때) -->
+    <dialog id="inv-remove-dialog" class="sheet" aria-labelledby="inv-remove-title">
+      <h2 id="inv-remove-title" class="sr-only">폐기/완료할 유통기한 선택</h2>
+      <p id="inv-remove-name" class="truncate text-lg font-bold"></p>
+      <p class="text-sm text-slate-500">폐기/완료할 유통기한을 고르세요 (임박한 순)</p>
+      <ul id="inv-remove-list" class="mt-3 space-y-2"></ul>
+      <div class="mt-4 border-t border-slate-200 pt-3">
+        <button id="inv-remove-all" type="button" class="btn-danger-outline h-11 w-full"></button>
+      </div>
+      <button id="inv-remove-close" type="button" class="btn-secondary mt-3 h-12 w-full">닫기</button>
+    </dialog>
+
     <!-- 제품 수정 창 -->
     <dialog id="prod-edit-dialog" class="sheet" aria-labelledby="prod-edit-title">
       <form id="prod-edit-form" novalidate autocomplete="off">
         <h2 id="prod-edit-title" class="text-lg font-bold">제품 수정</h2>
         <label for="prod-edit-name" class="field-label mt-3">상품명</label>
-        <input id="prod-edit-name" class="field" maxlength="100" enterkeyhint="next" placeholder="예: 비비고)고기만두" />
-        <label for="prod-edit-barcode" class="field-label mt-3">바코드 <span class="font-normal text-slate-400">(비우면 바코드 없음)</span></label>
-        <input id="prod-edit-barcode" class="field tabular-nums" inputmode="numeric" maxlength="64" enterkeyhint="done" />
+        <input id="prod-edit-name" class="field" maxlength="100" enterkeyhint="done" placeholder="예: 비비고)고기만두" />
         <p id="prod-edit-hint" class="hint"></p>
         <p id="prod-edit-stock" class="text-sm text-slate-500"></p>
         <div class="mt-5 grid grid-cols-2 gap-2">

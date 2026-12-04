@@ -8,7 +8,6 @@
 //   "신라며" → "신라면"   (입력 중인 마지막 글자: 받침 전)
 //   "신람"   → "신라면"   (입력 중인 마지막 글자: 다음 글자 초성이 받침으로 붙은 상태)
 //   "ㅅㅇㄱ" → "새우깡"   (예사소리 초성으로 된소리도 찾음: ㄱ→ㄲ, ㄷ→ㄸ, ㅂ→ㅃ, ㅅ→ㅆ, ㅈ→ㅉ)
-//   "8801"   → 바코드가 8801로 시작하는 상품
 
 const SYLLABLE_BASE = 0xac00;
 const SYLLABLE_END = 0xd7a3;
@@ -197,24 +196,18 @@ export function splitHighlight(name, query) {
 
 /**
  * 상품 목록에서 검색어와 일치하는 것만 순위대로 반환.
- * products: [{ id, barcode, name, updatedAt }]
+ * products: [{ id, name, updatedAt }]
  * 순위: 전체 일치 > 앞부분 일치 > 중간 일치
  *       → 완성 글자로 맞힌 수 많은 순 → 일치 위치 앞쪽 → 최근 사용 → 짧은 이름
- *       → (숫자 검색어일 때) 바코드 앞자리 일치는 이름 일치 다음
  */
 export function rankProducts(products, query, limit = 8) {
   const q = String(query ?? '').trim();
   if (!q) return [];
-  const digitsOnly = /^\d+$/.test(q);
 
   const scored = [];
   for (const p of products) {
     const m = matchName(p.name, q);
-    if (m) {
-      scored.push({ p, tier: m.tier, exact: m.exact, start: m.start });
-    } else if (digitsOnly && p.barcode && p.barcode.startsWith(q)) {
-      scored.push({ p, tier: 0, exact: 0, start: 0 });
-    }
+    if (m) scored.push({ p, tier: m.tier, exact: m.exact, start: m.start });
   }
 
   scored.sort(

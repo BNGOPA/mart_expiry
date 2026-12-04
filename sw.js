@@ -2,7 +2,7 @@
 //
 // ★ 앱 파일을 수정해서 다시 배포할 때는 아래 CACHE_VERSION 숫자를 꼭 올릴 것.
 //   (올리지 않으면 폰에는 예전 파일이 계속 보인다)
-const CACHE_VERSION = 4;
+const CACHE_VERSION = 5;
 const CACHE_NAME = `mart-expiry-v${CACHE_VERSION}`;
 
 const APP_FILES = [
@@ -13,7 +13,6 @@ const APP_FILES = [
   './js/app.js',
   './js/storage.js',
   './js/koreanSearch.js',
-  './js/scanner.js',
   './js/dateUtil.js',
   './js/platform.js',
   './js/dateDial.js',
@@ -24,7 +23,6 @@ const APP_FILES = [
   './js/views/registerView.js',
   './js/views/inventoryView.js',
   './js/views/productsView.js',
-  './vendor/html5-qrcode.min.js',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',

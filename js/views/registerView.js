@@ -1,26 +1,19 @@
 // ① 재고 등록 탭 (메인 홈): 빠른 등록 폼 + 상태 요약 현황판
 //
+// 흐름: 상품명(초성·연관검색어) → 유통기한(다이얼·누적 버튼) → 수량 → 등록
 // 데이터는 ctx.repo(StorageRepo)로만 다룬다.
 
-import { QUANTITY_MIN, QUANTITY_MAX } from '../storage.js';
+import { QUANTITY_MIN, QUANTITY_MAX, nameKey } from '../storage.js';
 import { splitHighlight } from '../koreanSearch.js';
-import {
-  startScanner,
-  stopScanner,
-  scanImageFile,
-  isScanning,
-  isValidRetailBarcode,
-  getScannerEngineInfo,
-} from '../scanner.js';
 import * as D from '../dateUtil.js';
 import { focusField } from '../platform.js';
 import { $, h, toast, handleError, canAdjust } from '../ui/dom.js';
-import { SECTIONS, groupByStatus, badgeText } from '../ui/status.js';
+import { SECTIONS, groupProducts, badgeText } from '../ui/status.js';
 import { createExpiryPicker } from '../ui/expiryPicker.js';
 
 /**
  * @param {object} ctx  app.js가 넘겨주는 공용 도구
- *   ctx.repo, ctx.getToday(), ctx.getInventory(), ctx.refreshAll(), ctx.showTab(name, opts), ctx.onScannerToggle()
+ *   ctx.repo, ctx.getToday(), ctx.getInventory(), ctx.refreshAll(), ctx.showTab(name, opts), ctx.onRegistered()
  */
 export function createRegisterView(ctx) {
   const { repo } = ctx;
@@ -29,12 +22,6 @@ export function createRegisterView(ctx) {
     name: $('name'),
     nameHint: $('name-hint'),
     suggestions: $('suggestions'),
-    barcode: $('barcode'),
-    btnScan: $('btn-scan'),
-    scannerPanel: $('scanner-panel'),
-    scannerMsg: $('scanner-msg'),
-    btnScanClose: $('btn-scan-close'),
-    scanFile: $('scan-file'),
     expiry: $('expiry'),
     qty: $('qty'),
     qtyControls: $('qty-controls'),
@@ -46,13 +33,10 @@ export function createRegisterView(ctx) {
 
   const state = {
     quantity: 1,
-    knownProduct: null, // 바코드로 찾았거나 자동완성에서 고른 상품
-    nameAutoFilled: false,
     suggestions: [],
     activeSuggestion: -1,
     searchSeq: 0,
     submitting: false,
-    lookedUpBarcode: null, // 같은 바코드 중복 조회 방지
   };
 
   const expiry = createExpiryPicker({
@@ -64,7 +48,7 @@ export function createRegisterView(ctx) {
     mode: 'register',
   });
 
-  /* ---------------- 상품명 안내 ---------------- */
+  /* ---------------- 상품명 ---------------- */
 
   function setNameHint(text, tone = 'muted') {
     el.nameHint.textContent = text;
@@ -76,140 +60,23 @@ export function createRegisterView(ctx) {
     focusField(el.expiry, { keyboard: false });
   }
 
-  /* ---------------- 바코드 ---------------- */
-
-  async function handleBarcode(rawCode) {
-    const code = String(rawCode ?? '').replace(/\s+/g, '');
-    if (!code) return;
-    el.barcode.value = code;
-    state.lookedUpBarcode = code;
-    try {
-      const product = await repo.getProductByBarcode(code);
-      if (el.barcode.value !== code) return; // 그 사이 다른 값으로 바뀜
-      hideSuggestions();
-      if (product) {
-        state.knownProduct = product;
-        state.nameAutoFilled = true;
-        el.name.value = product.name;
-        setNameHint('등록된 상품입니다. 유통기한만 맞추세요.', 'ok');
-        showExpiryStep();
-        return;
-      }
-      if (state.nameAutoFilled) el.name.value = '';
-      state.knownProduct = null;
-      state.nameAutoFilled = false;
-      // 손으로 친 번호가 체크숫자와 안 맞으면 오타일 가능성이 크다 (스캔 결과는 이미 검증됨)
-      if (/^(\d{8}|\d{12}|\d{13})$/.test(code) && !isValidRetailBarcode(code)) {
-        setNameHint('바코드 번호가 올바르지 않을 수 있습니다 (체크숫자 불일치). 번호를 다시 확인해 주세요.', 'warn');
-        focusField(el.barcode);
-        return;
-      }
-      setNameHint('처음 보는 바코드입니다. 상품명을 한 번만 입력하면 다음부터 자동으로 채워집니다.', 'new');
-      if (el.name.value.trim()) showExpiryStep();
-      else focusField(el.name);
-    } catch (err) {
-      handleError(err);
-    }
-  }
-
-  function onBarcodeInput() {
-    state.lookedUpBarcode = null;
-    const v = el.barcode.value.replace(/\s+/g, '');
-    if (v === '') {
-      if (state.nameAutoFilled) el.name.value = '';
-      state.knownProduct = null;
-      state.nameAutoFilled = false;
-      setNameHint('');
-      return;
-    }
-    // 13자리(국내 상품 EAN-13)를 다 치면 Enter 없이 바로 조회.
-    // 8·12자리는 13자리를 치는 도중일 수 있어 Enter나 칸 벗어날 때 조회한다.
-    if (/^\d{13}$/.test(v)) handleBarcode(v);
-  }
-
-  function onBarcodeKeydown(e) {
-    if (e.key !== 'Enter') return;
-    e.preventDefault();
-    const v = el.barcode.value.replace(/\s+/g, '');
-    if (v && v !== state.lookedUpBarcode) handleBarcode(v);
-    else if (!el.name.value.trim()) focusField(el.name);
-    else showExpiryStep();
-  }
-
-  /* ---------------- 카메라 (보조) ---------------- */
-
-  function setScannerMessage(text, isError = false) {
-    el.scannerMsg.textContent = text;
-    el.scannerMsg.dataset.tone = isError ? 'error' : 'muted';
-  }
-
-  async function openScanner() {
-    el.scannerPanel.hidden = false;
-    el.btnScan.disabled = true;
-    ctx.onScannerToggle();
-    setScannerMessage('카메라를 켜는 중…');
-    try {
-      await startScanner('scanner-view', (code) => {
-        closeScannerPanel();
-        handleBarcode(code);
-      });
-      if (!el.scannerPanel.hidden) {
-        setScannerMessage(`바코드를 네모 칸 안에 맞춰 주세요. (인식 엔진: ${getScannerEngineInfo().expected})`);
-      }
-    } catch (err) {
-      setScannerMessage(
-        `${err.message ?? '카메라를 시작하지 못했습니다.'} (사진으로 스캔하거나 바코드 숫자를 직접 입력할 수 있습니다)`,
-        true,
-      );
-    } finally {
-      el.btnScan.disabled = false;
-    }
-  }
-
-  function closeScannerPanel() {
-    if (el.scannerPanel.hidden) return;
-    el.scannerPanel.hidden = true;
-    el.btnScan.disabled = false;
-    ctx.onScannerToggle();
-  }
-
-  async function closeScanner() {
-    closeScannerPanel();
-    await stopScanner();
-  }
-
-  async function onScanFile() {
-    const file = el.scanFile.files?.[0];
-    el.scanFile.value = '';
-    if (!file) return;
-    setScannerMessage('사진에서 바코드를 찾는 중…');
-    await stopScanner();
-    try {
-      const code = await scanImageFile(file, 'scan-file-work');
-      closeScannerPanel();
-      await handleBarcode(code);
-    } catch (err) {
-      setScannerMessage(err.message ?? '사진에서 바코드를 찾지 못했습니다.', true);
-    }
-  }
-
-  /* ---------------- 상품명 자동완성 ---------------- */
-
   async function onNameInput() {
-    state.nameAutoFilled = false;
     const q = el.name.value;
-    if (state.knownProduct && q.trim() !== state.knownProduct.name) {
-      setNameHint(el.barcode.value.trim() ? '상품명을 바꾸면 이 바코드의 상품명도 함께 수정됩니다.' : '', 'muted');
-      if (!el.barcode.value.trim()) state.knownProduct = null;
-    }
     const seq = ++state.searchSeq;
     if (!q.trim()) {
       hideSuggestions();
+      setNameHint('');
       return;
     }
     try {
       const results = await repo.searchProducts(q, { limit: 8 });
       if (seq !== state.searchSeq) return; // 더 최근 입력이 있음
+      // 이미 있는 제품인지 알려 준다 (오타로 비슷한 새 제품이 생기는 것 방지)
+      if (results.some((p) => nameKey(p.name) === nameKey(q))) {
+        setNameHint('등록된 상품입니다. 유통기한만 맞추세요.', 'ok');
+      } else {
+        setNameHint('새 상품입니다. 등록하면 제품 목록에 추가됩니다.', 'new');
+      }
       renderSuggestions(results, q);
     } catch (err) {
       handleError(err);
@@ -219,8 +86,9 @@ export function createRegisterView(ctx) {
   function renderSuggestions(results, query) {
     state.suggestions = results;
     state.activeSuggestion = -1;
-    if (results.length === 0) {
-      hideSuggestions();
+    // 입력과 똑같은 이름 하나뿐이면 굳이 띄우지 않는다
+    if (results.length === 0 || (results.length === 1 && nameKey(results[0].name) === nameKey(query))) {
+      hideSuggestions(false);
       return;
     }
     const items = results.map((p, i) =>
@@ -234,7 +102,6 @@ export function createRegisterView(ctx) {
             part.hit ? h('mark', { class: 'sugg-hit', text: part.text }) : part.text,
           ),
         ),
-        p.barcode ? h('span', { class: 'block text-xs text-slate-400 tabular-nums', text: p.barcode }) : null,
       ),
     );
     el.suggestions.replaceChildren(...items);
@@ -242,8 +109,9 @@ export function createRegisterView(ctx) {
     el.name.setAttribute('aria-expanded', 'true');
   }
 
-  function hideSuggestions() {
-    state.searchSeq += 1;
+  /** @param {boolean} [cancelSearch] 진행 중인 검색 결과도 버릴지 */
+  function hideSuggestions(cancelSearch = true) {
+    if (cancelSearch) state.searchSeq += 1;
     el.suggestions.hidden = true;
     el.suggestions.replaceChildren();
     el.name.setAttribute('aria-expanded', 'false');
@@ -264,10 +132,6 @@ export function createRegisterView(ctx) {
     const p = state.suggestions[index];
     if (!p) return;
     el.name.value = p.name;
-    state.knownProduct = p;
-    state.nameAutoFilled = true;
-    // 이미 스캔한 바코드가 있으면 그 바코드를 우선한다 (상품 사전에 새 바코드로 학습)
-    if (!el.barcode.value.trim() && p.barcode) el.barcode.value = p.barcode;
     setNameHint('등록된 상품입니다. 유통기한만 맞추세요.', 'ok');
     hideSuggestions();
     showExpiryStep();
@@ -313,13 +177,9 @@ export function createRegisterView(ctx) {
   }
 
   function resetForm() {
-    el.barcode.value = '';
-    state.lookedUpBarcode = null;
     el.name.value = '';
     expiry.reset(); // 기본값: 오늘
     state.quantity = 1;
-    state.knownProduct = null;
-    state.nameAutoFilled = false;
     setNameHint('');
     hideSuggestions();
     renderQuantity();
@@ -348,16 +208,11 @@ export function createRegisterView(ctx) {
     el.btnSubmit.disabled = true;
     try {
       const quantity = state.quantity;
-      const { item, merged } = await repo.registerStock({
-        barcode: el.barcode.value,
-        name,
-        expiryDate: check.value,
-        quantity,
-      });
+      const { item, merged } = await repo.registerStock({ name, expiryDate: check.value, quantity });
       const label = badgeText(D.daysUntil(item.expiryDate, ctx.getToday()));
       toast(
         merged
-          ? `${item.productName} ${quantity}개 추가 → 총 ${item.quantity}개 (${label})`
+          ? `${item.productName} ${quantity}개 추가 → 같은 유통기한 총 ${item.quantity}개 (${label})`
           : `${item.productName} ${quantity}개 등록 (${label})`,
         { type: 'success' },
       );
@@ -373,53 +228,44 @@ export function createRegisterView(ctx) {
     }
   }
 
-  /* ---------------- 요약 현황판 ---------------- */
+  /* ---------------- 요약 현황판 (상품 수) ---------------- */
 
   function render() {
-    const inventory = ctx.getInventory();
-    const groups = groupByStatus(inventory, ctx.getToday());
+    const groups = groupProducts(ctx.getInventory(), ctx.getToday());
+    let total = 0;
     el.summaryCards.replaceChildren(
       ...SECTIONS.map((sec) => {
-        const rows = groups[sec.key];
-        const qty = rows.reduce((sum, r) => sum + r.item.quantity, 0);
+        const count = groups[sec.key].length;
+        total += count;
         return h(
           'button',
           {
             type: 'button',
-            class: `summary-card ${sec.summary}${rows.length === 0 ? ' is-empty' : ''}`,
+            class: `summary-card ${sec.summary}${count === 0 ? ' is-empty' : ''}`,
             dataset: { section: sec.key },
-            'aria-label': `${sec.label} ${rows.length}건, 재고 현황에서 보기`,
+            'aria-label': `${sec.label} ${count}건, 재고 현황에서 보기`,
           },
-          h('span', { class: 'flex items-center gap-1.5 text-sm font-bold' },
+          h(
+            'span',
+            { class: 'flex items-center gap-1.5 text-sm font-bold' },
             h('span', { class: `h-2.5 w-2.5 rounded-full ${sec.dot}`, 'aria-hidden': 'true' }),
             sec.label,
           ),
-          h('span', { class: `mt-1 block text-3xl font-extrabold tabular-nums ${sec.count}` },
-            String(rows.length),
+          h(
+            'span',
+            { class: `mt-1 block text-3xl font-extrabold tabular-nums ${sec.count}` },
+            String(count),
             h('span', { class: 'ml-0.5 text-base font-bold', text: '건' }),
           ),
-          h('span', { class: 'block text-xs opacity-80', text: rows.length ? `총 ${qty}개` : '없음' }),
         );
       }),
     );
-    el.summaryTotal.textContent = `전체 ${inventory.length}건`;
+    el.summaryTotal.textContent = `전체 ${total}개 상품`;
   }
 
   /* ---------------- 이벤트 ---------------- */
 
   el.form.addEventListener('submit', onSubmit);
-  el.btnScan.addEventListener('click', openScanner);
-  el.btnScanClose.addEventListener('click', closeScanner);
-  el.scanFile.addEventListener('change', onScanFile);
-
-  el.barcode.addEventListener('input', onBarcodeInput);
-  el.barcode.addEventListener('keydown', onBarcodeKeydown);
-  // 숫자를 직접 치고 다른 칸으로 넘어간 경우에도 조회 (이미 조회했으면 생략)
-  el.barcode.addEventListener('change', () => {
-    const v = el.barcode.value.replace(/\s+/g, '');
-    if (v && v !== state.lookedUpBarcode) handleBarcode(v);
-  });
-
   el.name.addEventListener('input', onNameInput);
   el.name.addEventListener('keydown', onNameKeydown);
   // 입력칸을 벗어나면 드롭다운 닫기. 그 사이 다시 입력칸으로 돌아왔으면 닫지 않는다.
@@ -453,18 +299,8 @@ export function createRegisterView(ctx) {
     render,
     /** 등록 폼에 입력 중인 내용이 있는지 (자동 업데이트 보류 판단) */
     isBusy() {
-      return Boolean(
-        el.name.value.trim() ||
-          el.barcode.value.trim() ||
-          expiry.isTouched() ||
-          state.quantity !== 1 ||
-          state.submitting ||
-          isScanning() ||
-          !el.scannerPanel.hidden,
-      );
+      return Boolean(el.name.value.trim() || expiry.isTouched() || state.quantity !== 1 || state.submitting);
     },
-    isScannerOpen: () => !el.scannerPanel.hidden,
-    closeScanner,
     onDateRollover() {
       expiry.onDateRollover();
       render();

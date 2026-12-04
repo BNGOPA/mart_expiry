@@ -2,7 +2,7 @@
 //
 // 지금은 안드로이드 크롬 기준으로 동작한다.
 // 아이폰(iOS 사파리) 대응이 필요해지면 이 파일 안의 함수만 고치면 된다.
-// app.js / scanner.js 는 브라우저 차이가 나는 API를 직접 부르지 않고 여기 함수만 부른다.
+// app.js·views·ui 는 브라우저 차이가 나는 API를 직접 부르지 않고 여기 함수만 부른다.
 //
 // 원칙: 가능하면 기능 감지(feature detection)로 분기하고,
 //       감지할 방법이 없는 동작(키패드 자동 표시 등)만 기기 판별(isIOS 등)을 쓴다.
@@ -19,7 +19,7 @@ export const platform = Object.freeze({
   isSecureContext: globalThis.isSecureContext === true,
 });
 
-/** 짧은 진동 (지원 기기만, 아이폰은 미지원이라 조용히 무시) */
+/** 짧은 진동 (다이얼 눈금 등. 지원 기기만, 아이폰은 미지원이라 조용히 무시) */
 export function vibrate(pattern = 60) {
   try {
     if (typeof nav.vibrate === 'function') nav.vibrate(pattern);
@@ -53,17 +53,6 @@ export function focusField(el, { select = false, keyboard = true } = {}) {
   void el.offsetWidth; // 애니메이션 재시작
   el.classList.add('field-attention');
   setTimeout(() => el.classList.remove('field-attention'), 1600);
-}
-
-/** 카메라를 쓸 수 있는 환경인지 확인 → { ok, reason } */
-export function cameraSupport() {
-  if (!platform.isSecureContext) {
-    return { ok: false, reason: 'INSECURE', message: '카메라는 HTTPS 주소에서만 사용할 수 있습니다.' };
-  }
-  if (!nav.mediaDevices || typeof nav.mediaDevices.getUserMedia !== 'function') {
-    return { ok: false, reason: 'NO_CAMERA_API', message: '이 브라우저는 카메라를 지원하지 않습니다.' };
-  }
-  return { ok: true, reason: null, message: '' };
 }
 
 /**

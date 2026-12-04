@@ -1,14 +1,13 @@
 // 앱 시작점: 하단 탭 전환, 뒤로가기, 설정(백업·복원), 자동 업데이트, 자정 넘김 처리
 //
 // 화면별 코드는 js/views/ 에 있다.
-//   registerView  ① 재고 등록 (홈): 빠른 등록 폼 + 요약 현황판
-//   inventoryView ② 재고 현황: 접이식 상태별 목록 + 재고 수정 창
+//   registerView  ① 재고 등록 (홈): 상품명(초성) → 유통기한 → 수량 빠른 등록 + 요약 현황판
+//   inventoryView ② 재고 현황: 같은 상품 묶음 카드, 접이식 목록, 수정·폐기 선택 창
 //   productsView  ③ 제품 관리: 상품 사전 검색·수정·삭제
 //
 // 규칙: 데이터는 반드시 StorageRepo(js/storage.js)를 통해서만 읽고 쓴다 (localStorage 직접 접근 금지).
 
 import { StorageRepo } from './storage.js';
-import { isScanning, preloadScanner, getScannerEngineInfo } from './scanner.js';
 import * as D from './dateUtil.js';
 import {
   platform,
@@ -16,7 +15,6 @@ import {
   readTextFile,
   requestPersistentStorage,
   onAppVisible,
-  onAppHidden,
   onVirtualKeyboard,
   registerServiceWorker,
   checkForAppUpdate,
@@ -27,7 +25,7 @@ import { createRegisterView } from './views/registerView.js';
 import { createInventoryView } from './views/inventoryView.js';
 import { createProductsView } from './views/productsView.js';
 
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.4.0';
 
 const TABS = ['register', 'inventory', 'products'];
 const HOME = 'register';
@@ -57,7 +55,6 @@ const ctx = {
     if (app.tab === 'products') await views.products.render();
   },
   showTab,
-  onScannerToggle: () => nav?.sync(),
   onDialogClosed: () => maybeApplyUpdate(),
   onRegistered: () => setTimeout(maybeApplyUpdate, 1500), // 등록 알림을 잠깐 보여 준 뒤
 };
@@ -90,7 +87,6 @@ function showTab(name, { section } = {}) {
   } else if (changed) {
     window.scrollTo(0, app.scroll[name] ?? 0);
   }
-  if (name !== HOME && views.register.isScannerOpen()) views.register.closeScanner();
   nav?.sync();
 }
 
@@ -105,17 +101,12 @@ function handleBack() {
     dialog.close();
     return;
   }
-  // 2) 카메라 화면 닫기
-  if (views.register.isScannerOpen()) {
-    views.register.closeScanner();
-    return;
-  }
-  // 3) 다른 탭 → 홈
+  // 2) 다른 탭 → 홈
   if (app.tab !== HOME) {
     showTab(HOME);
     return;
   }
-  // 4) 홈 → 한 번 더 누르면 종료
+  // 3) 홈 → 한 번 더 누르면 종료
   if (Date.now() < app.exitHintUntil) {
     window.history.back();
     return;
@@ -137,10 +128,9 @@ async function openSettings() {
   } catch (err) {
     handleError(err);
   }
-  const engine = getScannerEngineInfo();
   $('app-info').textContent =
     `버전 ${APP_VERSION} · ${platform.isAndroid ? 'Android' : platform.isIOS ? 'iOS' : '기타'}` +
-    `${platform.isStandalone ? ' · 앱 모드' : ''} · 인식 엔진: ${engine.lastUsed ?? engine.expected}`;
+    `${platform.isStandalone ? ' · 앱 모드' : ''}`;
   const dialog = $('settings-dialog');
   if (!dialog.open) dialog.showModal();
 }
@@ -192,7 +182,7 @@ async function onImportFile() {
 /* ------------------------------------------------------------------ */
 
 function isBusy() {
-  return Boolean(views.register.isBusy() || document.querySelector('dialog[open]') || isScanning());
+  return Boolean(views.register.isBusy() || document.querySelector('dialog[open]'));
 }
 
 /** 새 버전이 받아져 있으면, 입력 중이 아닐 때 바로 새로고침해서 적용 */
@@ -241,9 +231,9 @@ async function init() {
   });
   settings.addEventListener('close', () => maybeApplyUpdate());
 
-  // 뒤로가기: 홈 1칸, 다른 탭·카메라 화면 2칸 보호
+  // 뒤로가기: 홈 1칸, 다른 탭 2칸 보호
   nav = createBackNavigation({
-    wantedDepth: () => (app.tab !== HOME || views.register.isScannerOpen() ? 2 : 1),
+    wantedDepth: () => (app.tab !== HOME ? 2 : 1),
     onBack: handleBack,
   });
 
@@ -251,9 +241,6 @@ async function init() {
     checkDateRollover();
     checkForAppUpdate(); // 백그라운드에서 돌아올 때 새 버전 확인
     maybeApplyUpdate();
-  });
-  onAppHidden(() => {
-    if (isScanning()) views.register.closeScanner();
   });
   setInterval(checkDateRollover, 60 * 1000);
 
@@ -280,9 +267,6 @@ async function init() {
       }
     },
   });
-  // 첫 스캔 대기 시간을 줄이기 위해 여유 있을 때 스캐너 라이브러리를 미리 불러둔다
-  const idle = window.requestIdleCallback ?? ((fn) => setTimeout(fn, 1500));
-  idle(() => preloadScanner());
   document.documentElement.dataset.ready = 'true';
 }
 

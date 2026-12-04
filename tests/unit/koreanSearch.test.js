@@ -10,7 +10,6 @@ import {
 
 const P = (name, extra = {}) => ({
   id: name,
-  barcode: null,
   name,
   updatedAt: '2026-11-01T00:00:00.000Z',
   ...extra,
@@ -108,14 +107,10 @@ test('순위: 완성 글자로 많이 맞힌 쪽 우선', () => {
   assert.deepEqual(names(rankProducts(products, 'ㅅㄹ')), ['새로미', '신라면', '삼립호빵']);
 });
 
-test('숫자 검색어는 바코드 앞자리도 검색', () => {
-  const products = [
-    P('신라면', { barcode: '8801043014809' }),
-    P('콜라 500', { barcode: '8801094000000' }),
-  ];
-  assert.deepEqual(names(rankProducts(products, '8801043')), ['신라면']);
-  // 이름 일치가 바코드 일치보다 위
+test('숫자가 들어간 상품명도 검색', () => {
+  const products = [P('콜라 500'), P('콜라 1.5L')];
   assert.deepEqual(names(rankProducts(products, '500')), ['콜라 500']);
+  assert.deepEqual(names(rankProducts(products, 'ㅋㄹ')).sort(), ['콜라 1.5L', '콜라 500']);
 });
 
 test('limit 과 빈 검색어', () => {

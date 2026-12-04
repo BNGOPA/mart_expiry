@@ -35,17 +35,50 @@ export function toast(message, { type = 'info', action, onAction, duration } = {
   btn.hidden = !action;
   btn.textContent = action ?? '';
   el.hidden = false;
+  placeToast();
   const ms = duration ?? (action ? 5000 : type === 'error' ? 4500 : 2500);
   toastTimer = setTimeout(hideToast, ms);
 }
 
 export function hideToast() {
   clearTimeout(toastTimer);
-  $('toast').hidden = true;
+  const el = $('toast');
+  try {
+    if (el.matches?.(':popover-open')) el.hidePopover();
+  } catch {
+    /* 무시 */
+  }
+  el.hidden = true;
   toastActionHandler = null;
 }
 
+/**
+ * 알림 위치 잡기.
+ * 수정·폐기 창(모달)이 열려 있으면 창 바깥은 눌리지 않으므로(inert) 알림을 열린 창 안으로 옮기고,
+ * 최상위(popover)로 띄워 창 위에 보이게 한다. 창이 닫히면 다시 본문으로 돌려놓는다.
+ */
+function placeToast() {
+  const el = $('toast');
+  const parent = [...document.querySelectorAll('dialog[open]')].at(-1) ?? document.body;
+  if (el.parentElement !== parent) parent.appendChild(el); // 옮기면 popover는 닫히므로 아래에서 다시 띄움
+  if (el.hidden || typeof el.showPopover !== 'function') return;
+  try {
+    if (el.matches(':popover-open')) el.hidePopover();
+    el.showPopover();
+  } catch {
+    /* popover 미지원 → 일반 표시 */
+  }
+}
+
 export function initToast() {
+  // 창이 닫히면 (그 안에 있던) 알림을 본문으로 돌려놓는다. close 이벤트는 버블링되지 않아 캡처로 받는다.
+  document.addEventListener(
+    'close',
+    (e) => {
+      if (e.target instanceof HTMLDialogElement) setTimeout(placeToast, 0);
+    },
+    true,
+  );
   $('toast-action').addEventListener('click', () => {
     const fn = toastActionHandler;
     hideToast();

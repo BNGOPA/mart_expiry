@@ -51,8 +51,7 @@
   .hint[data-tone='warn'] {
     @apply font-medium text-amber-700;
   }
-  .hint[data-tone='error'],
-  #scanner-msg[data-tone='error'] {
+  .hint[data-tone='error'] {
     @apply font-medium text-red-700;
   }
 
@@ -81,9 +80,7 @@
   .chip-today {
     @apply border-slate-300 bg-white text-slate-700;
   }
-  .scan-btn {
-    @apply btn h-12 shrink-0 border border-blue-200 bg-blue-50 px-3 text-blue-700 active:bg-blue-100;
-  }
+
 
   /* 가로 날짜 다이얼 (js/dateDial.js) */
   .date-dial {
@@ -160,21 +157,6 @@
     @apply rounded-sm bg-yellow-200 px-0.5 text-inherit;
   }
 
-  /* 카메라 */
-  .scanner-view {
-    @apply min-h-[12rem] overflow-hidden rounded-xl bg-black;
-  }
-  .scanner-view video {
-    @apply block w-full;
-  }
-  .scan-file-work {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-
   /* 탭 화면 · 하단 메뉴 */
   .app-main {
     padding-bottom: calc(var(--nav-h) + 1.5rem);
@@ -245,6 +227,27 @@
     @apply min-w-[3rem] text-right text-xl font-bold tabular-nums;
   }
 
+  /* 재고 카드: 유통기한별 수량 */
+  .lot-line {
+    @apply mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-sm tabular-nums text-slate-700;
+  }
+  .lot-chip {
+    @apply inline-flex items-center gap-1.5 whitespace-nowrap;
+  }
+  .lot-dot {
+    @apply inline-block h-2 w-2 shrink-0 rounded-full;
+  }
+  /* 선택 창의 유통기한 한 줄 */
+  .pick-row {
+    @apply flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3;
+  }
+  .link-btn {
+    @apply inline-flex items-center text-sm font-semibold text-blue-700 active:opacity-70;
+  }
+  .btn-danger-outline {
+    @apply btn border border-red-200 bg-white px-3 text-sm text-red-700 active:bg-red-50;
+  }
+
   /* 제품 관리 */
   .product-item {
     @apply flex items-center gap-3 rounded-xl bg-white p-3 shadow-sm;
@@ -257,6 +260,19 @@
   }
   body.keyboard-open .toast {
     bottom: 0.75rem;
+  }
+  /* popover 기본 모양 지우기 (위치·테두리·배경) */
+  .toast[popover] {
+    inset: auto;
+    left: 50%;
+    margin: 0;
+    border: 0;
+    overflow: visible;
+  }
+  /* 아래에서 올라오는 창이 열려 있으면 그 창 버튼을 가리지 않게 화면 위쪽에 */
+  body:has(dialog[open]) .toast {
+    top: calc(var(--header-h) + 0.75rem);
+    bottom: auto;
   }
   .toast[data-type='success'] {
     @apply bg-emerald-700;
